@@ -4,7 +4,7 @@ El punto de partida es el commit `d60d09d`. La entrega se ensaya con Node 22, pn
 
 ## Recorrido del portafolio
 
-1. Abrir **Probar como paciente**, pedir fisioterapia deportiva y elegir un hueco.
+1. Abrir **Habla con Virgi**, pedir fisioterapia deportiva y elegir un hueco.
 2. Rellenar los datos sintéticos, enviar la solicitud y comprobar que aparece como pendiente.
 3. Abrir la misma cita en recepción, confirmar y previsualizar el correo. Volver a cargar la página para comprobar el historial.
 4. Probar también el acceso directo desde Reeducación postural. Desde el chat, gestionar dos citas futuras y cancelar solo la seleccionada.

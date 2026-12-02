@@ -14,7 +14,7 @@ Caso de estudio de una clínica ficticia con recepción conversacional y una age
 
 ## Recorrido de dos minutos
 
-1. Pulsa **Probar como paciente** y escribe «Quiero una cita de fisioterapia deportiva». Si ya sabes qué tratamiento quieres, pulsa **Ver huecos** en su tarjeta.
+1. Pulsa **Habla con Virgi** y escribe «Quiero una cita de fisioterapia deportiva». Si ya sabes qué tratamiento quieres, pulsa **Ver huecos** en su tarjeta.
 2. Elige un hueco, pulsa **Usar paciente de prueba** y envía la solicitud. Verás su fecha, tratamiento y estado pendiente.
 3. Pulsa **Ver esta solicitud en recepción**. El panel abre esa cita y permite confirmarla.
 4. Abre **Ver correo de ejemplo**. El historial y la agenda siguen disponibles al recargar la sesión. Puedes reiniciar tu agenda de ejemplo desde recepción.

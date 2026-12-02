@@ -69,7 +69,7 @@ describe("ReceptionistExperience", () => {
   it("wraps keyboard focus, closes with Escape and preserves the draft", () => {
     render(<ReceptionistExperience />);
     const trigger = screen.getByRole("button", {
-      name: "Probar como paciente",
+      name: "Habla con Virgi",
     });
     fireEvent.click(trigger);
 
@@ -186,9 +186,7 @@ describe("ReceptionistExperience", () => {
     vi.stubGlobal("fetch", fetch);
     render(<ReceptionistExperience />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Probar como paciente" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Habla con Virgi" }));
     submitChat("Quiero cancelar una cita");
     fireEvent.click(
       await screen.findByRole("button", { name: "Usar paciente de prueba" }),

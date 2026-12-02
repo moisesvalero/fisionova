@@ -8,7 +8,12 @@ test.beforeEach(async ({ page }) => {
 test("solicitud por chat, recepción y correo de ejemplo", async ({
   page,
 }, testInfo) => {
-  await page.getByRole("button", { name: "Probar como paciente" }).click();
+  const virgi = page.getByRole("button", { name: /^Habla con Virgi/ });
+  await expect(
+    page.getByRole("button", { name: "Probar como paciente" }),
+  ).toHaveCount(0);
+  await expect(virgi).toHaveCount(1);
+  await virgi.click();
   const chat = page.getByRole("dialog", { name: "Chat de recepción" });
   await expect(chat).toBeVisible();
   await chat
@@ -68,7 +73,7 @@ test("solicitud por chat, recepción y correo de ejemplo", async ({
 
 test("foco, Escape y navegación móvil", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const trigger = page.getByRole("button", { name: "Probar como paciente" });
+  const trigger = page.getByRole("button", { name: /^Habla con Virgi/ });
   await trigger.click();
   const chat = page.getByRole("dialog", { name: "Chat de recepción" });
   await expect(chat.getByRole("button", { name: "Cerrar chat" })).toBeFocused();
@@ -119,7 +124,7 @@ test("elige cuál de dos citas cancelar", async ({ page }) => {
     receipts.push((await response.json()).appointment);
   }
 
-  await page.getByRole("button", { name: "Probar como paciente" }).click();
+  await page.getByRole("button", { name: /^Habla con Virgi/ }).click();
   const chat = page.getByRole("dialog", { name: "Chat de recepción" });
   await chat
     .getByRole("textbox", { name: "Mensaje para recepción" })
