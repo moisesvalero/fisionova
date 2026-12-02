@@ -24,6 +24,43 @@ const store = globalThis as typeof globalThis & {
   __fisionovaSessions?: Map<string, DemoRecord>;
 };
 const sessions = (store.__fisionovaSessions ??= new Map());
+const scopedBackend = () => {
+  const {
+    DEMO_SUPABASE_URL,
+    DEMO_SUPABASE_PUBLISHABLE_KEY,
+    DEMO_SUPABASE_ACCESS_KEY,
+  } = env;
+  if (!DEMO_SUPABASE_PUBLISHABLE_KEY && !DEMO_SUPABASE_ACCESS_KEY) return null;
+  if (
+    !DEMO_SUPABASE_URL ||
+    !DEMO_SUPABASE_PUBLISHABLE_KEY ||
+    !DEMO_SUPABASE_ACCESS_KEY
+  ) {
+    throw new Error("Incomplete scoped demo storage configuration");
+  }
+  const database = createClient(
+    DEMO_SUPABASE_URL,
+    DEMO_SUPABASE_PUBLISHABLE_KEY,
+    {
+      auth: { persistSession: false },
+    },
+  );
+
+  return async (
+    operation: "load" | "create" | "save",
+    id: string,
+    body?: Partial<DemoRecord>,
+  ) => {
+    const { data, error } = await database.rpc("fisionova_demo_session", {
+      operation,
+      session_id: id,
+      access_key: DEMO_SUPABASE_ACCESS_KEY,
+      ...(body && { body }),
+    });
+    if (error) throw error;
+    return data as unknown;
+  };
+};
 const backend = () => {
   if (!env.DEMO_SUPABASE_URL || !env.DEMO_SUPABASE_SERVICE_ROLE_KEY) {
     if (env.DEMO_SUPABASE_URL || env.DEMO_SUPABASE_SERVICE_ROLE_KEY) {
@@ -41,6 +78,8 @@ const backend = () => {
 };
 
 async function load(id: string) {
+  const scoped = scopedBackend();
+  if (scoped) return (await scoped("load", id)) as DemoRecord | null;
   const table = backend();
   if (!table) {
     const record = sessions.get(id);
@@ -57,6 +96,11 @@ async function load(id: string) {
 }
 
 async function create(id: string, record: DemoRecord) {
+  const scoped = scopedBackend();
+  if (scoped) {
+    await scoped("create", id, record);
+    return;
+  }
   const table = backend();
   if (!table) {
     if (sessions.size >= MAX_MEMORY_SESSIONS) {
@@ -80,6 +124,16 @@ async function save(
   appointments: Appointment[],
   emailEvents: DemoEmailEvent[],
 ) {
+  const scoped = scopedBackend();
+  if (scoped) {
+    return (
+      (await scoped("save", id, {
+        appointments,
+        email_events: emailEvents,
+        revision: record.revision,
+      })) === true
+    );
+  }
   const table = backend();
   const next = {
     ...record,

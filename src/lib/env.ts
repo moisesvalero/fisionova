@@ -21,6 +21,11 @@ const envSchema = z.object({
   NEXT_PUBLIC_SUPABASE_URL: z.url().optional(),
   PUBLIC_BOOKING_MODE: z.enum(["demo", "persistent"]).default("demo"),
   DEMO_SUPABASE_URL: z.url().optional(),
+  DEMO_SUPABASE_PUBLISHABLE_KEY: z.string().min(1).optional(),
+  DEMO_SUPABASE_ACCESS_KEY: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   DEMO_SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
   NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(1).optional(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
@@ -47,6 +52,9 @@ export const env = envSchema.parse({
   NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || undefined,
   PUBLIC_BOOKING_MODE: process.env.PUBLIC_BOOKING_MODE || undefined,
   DEMO_SUPABASE_URL: process.env.DEMO_SUPABASE_URL || undefined,
+  DEMO_SUPABASE_PUBLISHABLE_KEY:
+    process.env.DEMO_SUPABASE_PUBLISHABLE_KEY || undefined,
+  DEMO_SUPABASE_ACCESS_KEY: process.env.DEMO_SUPABASE_ACCESS_KEY || undefined,
   DEMO_SUPABASE_SERVICE_ROLE_KEY:
     process.env.DEMO_SUPABASE_SERVICE_ROLE_KEY || undefined,
   NEXT_PUBLIC_SUPABASE_ANON_KEY:
