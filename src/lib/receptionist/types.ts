@@ -22,7 +22,7 @@ export type AppointmentStatus =
   | "no_show"
   | "blocked";
 
-export type AppointmentSource = "ai" | "manual" | "seed" | "system";
+export type AppointmentSource = "ai" | "direct" | "manual" | "seed" | "system";
 
 export type Appointment = {
   id: string;

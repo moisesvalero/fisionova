@@ -1,8 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetDemoAppointmentStore } from "@/lib/receptionist/appointment-store";
 
 import { GET, PATCH, POST } from "./route";
+
+vi.mock("@/lib/receptionist/demo-session", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/receptionist/demo-session")>();
+  return {
+    ...actual,
+    withPublicAgenda: (_: Request, handler: () => Promise<Response>) =>
+      handler(),
+  };
+});
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-01T07:00:00Z"));
+});
+afterEach(() => vi.useRealTimers());
 
 describe("/api/appointments", () => {
   it("rejects private agenda reads without the doctor PIN", async () => {
@@ -107,7 +123,7 @@ describe("/api/appointments", () => {
     );
   });
 
-  it("uses patient details supplied by the public booking flow", async () => {
+  it("keeps supplied details private when creating a request", async () => {
     resetDemoAppointmentStore();
 
     const response = await POST(
@@ -126,19 +142,21 @@ describe("/api/appointments", () => {
         }),
       }),
     );
-    const payload = (await response.json()) as {
-      appointment: {
-        patientName: string;
-        patientEmail: string;
-        patientPhone: string;
-      };
-    };
-
-    expect(payload.appointment).toMatchObject({
-      patientName: "María López",
-      patientEmail: "maria@example.com",
-      patientPhone: "611 222 333",
-    });
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload.appointment).toMatchObject({ status: "pending" });
+    expect(payload.appointment).not.toHaveProperty("patientEmail");
+    const privateResponse = await GET(
+      new Request("http://localhost/api/appointments", {
+        headers: { "x-doctor-pin": "1234" },
+      }),
+    );
+    expect((await privateResponse.json()).appointments).toContainEqual(
+      expect.objectContaining({
+        id: payload.appointment.id,
+        patientEmail: "maria@example.com",
+      }),
+    );
   });
 
   it("lets the private doctor modify appointment details", async () => {
@@ -314,6 +332,7 @@ describe("/api/appointments", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "patient_cancel",
+          appointmentId: "apt-demo-1",
           patientEmail: "laura@example.com",
           patientPhone: "600111222",
         }),
@@ -324,6 +343,18 @@ describe("/api/appointments", () => {
     };
 
     expect(response.status).toBe(200);
+    expect(Object.keys(payload).sort()).toEqual([
+      "appointment",
+      "notification",
+    ]);
+    expect(Object.keys(payload.appointment).sort()).toEqual([
+      "date",
+      "id",
+      "status",
+      "therapistId",
+      "time",
+      "treatmentId",
+    ]);
     expect(payload.appointment).toMatchObject({
       id: "apt-demo-1",
       status: "cancelled",
@@ -338,8 +369,8 @@ describe("/api/appointments", () => {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "patient_lookup",
-          operation: "modify",
+          action: "patient_slots",
+          appointmentId: "apt-demo-1",
           patientEmail: "laura@example.com",
           patientPhone: "600 111 222",
           requestedDate: "2026-06-04",
@@ -352,7 +383,6 @@ describe("/api/appointments", () => {
     };
 
     expect(response.status).toBe(200);
-    expect(payload.appointment.id).toBe("apt-demo-1");
     expect(payload.slots.length).toBeGreaterThan(0);
     expect(payload.slots.every((slot) => slot.date === "2026-06-04")).toBe(
       true,
@@ -390,6 +420,18 @@ describe("/api/appointments", () => {
     };
 
     expect(response.status).toBe(200);
+    expect(Object.keys(payload).sort()).toEqual([
+      "appointment",
+      "notification",
+    ]);
+    expect(Object.keys(payload.appointment).sort()).toEqual([
+      "date",
+      "id",
+      "status",
+      "therapistId",
+      "time",
+      "treatmentId",
+    ]);
     expect(payload.appointment).toMatchObject({
       id: "apt-demo-1",
       date: "2026-06-03",
@@ -407,6 +449,7 @@ describe("/api/appointments", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "patient_cancel",
+          appointmentId: "apt-demo-1",
           patientEmail: "laura@example.com",
           patientPhone: "699 999 999",
         }),

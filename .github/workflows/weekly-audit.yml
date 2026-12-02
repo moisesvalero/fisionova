@@ -2,7 +2,7 @@ name: Weekly security audit
 
 on:
   schedule:
-    - cron: "0 9 * * 1" # Lunes 09:00 Europe/Madrid
+    - cron: "0 9 * * 1" # Lunes a las 09:00 UTC
   workflow_dispatch: # manual
 
 permissions:
@@ -20,11 +20,25 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm audit --audit-level=high
-        continue-on-error: true
+      - name: Audit production dependencies
+        run: pnpm run audit:prod
+      - name: Audit full dependency tree
         id: audit
+        if: always()
+        run: |
+          status=0
+          pnpm audit --audit-level=high --json > audit.json || status=$?
+          node --input-type=module -e '
+            import { readFileSync, appendFileSync } from "node:fs";
+            const result = JSON.parse(readFileSync("audit.json", "utf8"));
+            if (!result.metadata?.vulnerabilities) throw new Error("No audit results from registry");
+            const { high, critical } = result.metadata.vulnerabilities;
+            console.log("High:", high, "Critical:", critical);
+            appendFileSync(process.env.GITHUB_OUTPUT, "advisories=" + (high + critical > 0) + "\n");
+          ' || exit 1
+          exit "$status"
       - name: Create issue if vulnerabilities found
-        if: steps.audit.outcome == 'failure'
+        if: failure() && steps.audit.outputs.advisories == 'true'
         uses: actions/github-script@v7
         with:
           script: |

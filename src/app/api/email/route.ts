@@ -2,6 +2,17 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { env } from "@/lib/env";
+import {
+  isDoctorAuthorized,
+  requestsDemoReception,
+} from "@/lib/receptionist/doctor-access";
+import {
+  demoEmailPreview,
+  listDemoEmailPreviews,
+  recordDemoEmail,
+} from "@/lib/receptionist/demo-email-queue";
+import { withDemoSession } from "@/lib/receptionist/demo-session";
+import { listAppointments } from "@/lib/receptionist/appointment-repository";
 import { buildAppointmentEmail } from "@/lib/receptionist/email";
 
 const appointmentSchema = z.object({
@@ -38,10 +49,6 @@ const emailRequestSchema = z.object({
   appointment: appointmentSchema,
 });
 
-function isAuthorized(request: Request) {
-  return request.headers.get("x-doctor-pin") === env.DOCTOR_DASHBOARD_PIN;
-}
-
 function unauthorized() {
   return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 }
@@ -50,12 +57,57 @@ function formatSender(email: string) {
   return `FisioNova <${email}>`;
 }
 
+export async function GET(request: Request) {
+  if (!requestsDemoReception(request)) return unauthorized();
+  return withDemoSession(request, async () =>
+    NextResponse.json({ emails: listDemoEmailPreviews() }),
+  );
+}
+
 export async function POST(request: Request) {
-  if (!isAuthorized(request)) {
+  if (requestsDemoReception(request)) {
+    const body = emailRequestSchema.safeParse(
+      await request.json().catch(() => null),
+    );
+    if (!body.success)
+      return NextResponse.json(
+        { error: "Solicitud inválida." },
+        { status: 400 },
+      );
+    const data = body.data;
+    return withDemoSession(request, async () => {
+      const appointment = (await listAppointments()).find(
+        (item) => item.id === data.appointment.id,
+      );
+      if (!appointment)
+        return NextResponse.json(
+          { error: "Cita no encontrada." },
+          { status: 404 },
+        );
+      const preview = demoEmailPreview(recordDemoEmail(data.type, appointment));
+      return NextResponse.json({
+        status: preview.status,
+        email: {
+          subject: preview.subject,
+          body: preview.body,
+          html: preview.html,
+        },
+        recipient: preview.recipient,
+        id: preview.id,
+        createdAt: preview.createdAt,
+      });
+    });
+  }
+  if (!isDoctorAuthorized(request)) {
     return unauthorized();
   }
 
-  const body = emailRequestSchema.parse(await request.json());
+  const input = emailRequestSchema.safeParse(
+    await request.json().catch(() => null),
+  );
+  if (!input.success)
+    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
+  const body = input.data;
   const email = buildAppointmentEmail(body.type, body.appointment);
   const recipient = env.RESEND_TEST_RECIPIENT ?? body.appointment.patientEmail;
   const emailBody = env.RESEND_TEST_RECIPIENT

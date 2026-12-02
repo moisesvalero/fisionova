@@ -1,5 +1,12 @@
-import { findAvailableSlots } from "./agenda";
-import { clinicProfile, demoDates, treatments } from "./demo-data";
+import { proposeAppointmentSlots } from "./agenda";
+import {
+  addCalendarDays,
+  formatRequestedDate,
+  getClinicDate,
+  getWeekday,
+  isCalendarDate,
+} from "./calendar";
+import { clinicProfile, treatments } from "./demo-data";
 import type { Appointment, ReceptionAction } from "./types";
 
 type FallbackContext = {
@@ -51,52 +58,63 @@ function inferTreatmentId(text: string) {
   return null;
 }
 
-const weekdayDates: Record<string, string> = {
-  lunes: "2026-06-01",
-  martes: "2026-06-02",
-  miercoles: "2026-06-03",
-  jueves: "2026-06-04",
-  viernes: "2026-06-05",
-};
+const weekdays = [
+  "domingo",
+  "lunes",
+  "martes",
+  "miercoles",
+  "jueves",
+  "viernes",
+  "sabado",
+];
 
-export function inferRequestedDate(message: string) {
+export function inferRequestedDate(message: string, now = new Date()) {
   const text = normalize(message);
-  const isoDate = text.match(/\b2026-06-0[1-5]\b/)?.[0] ?? null;
+  const today = getClinicDate(now);
+  const isoDate = text.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
+  if (isoDate && isCalendarDate(isoDate)) return isoDate;
 
-  if (isoDate && demoDates.includes(isoDate)) {
-    return isoDate;
-  }
-
-  const shortDate = text.match(/\b0?([1-5])\/0?6(?:\/2026)?\b/);
-
+  const shortDate =
+    text.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/) ??
+    text.match(/\b(\d{1,2})\/(\d{1,2})\b/);
   if (shortDate) {
-    return `2026-06-0${shortDate[1]}`;
+    const [, day, month, year] = shortDate;
+    const suffix = `-${month!.padStart(2, "0")}-${day!.padStart(2, "0")}`;
+    const currentYear = Number(today.slice(0, 4));
+    const thisYear = `${currentYear}${suffix}`;
+    const date = year
+      ? `${year}${suffix}`
+      : thisYear < today
+        ? `${currentYear + 1}${suffix}`
+        : thisYear;
+    return isCalendarDate(date) ? date : null;
   }
 
-  for (const [weekday, date] of Object.entries(weekdayDates)) {
-    if (text.includes(weekday)) {
-      return date;
-    }
+  if (/\bpasado manana\b/.test(text)) return addCalendarDays(today, 2);
+  if (/\bmanana\b/.test(text) && !/\b(?:la|por la|esta) manana\b/.test(text)) {
+    return addCalendarDays(today, 1);
   }
+  if (/\bhoy\b/.test(text)) return today;
 
-  return null;
+  const words = text.split(/\W+/);
+  const position = words.findIndex((word) => weekdays.includes(word));
+  if (position === -1) return null;
+  const offset =
+    (weekdays.indexOf(words.at(position)!) - getWeekday(today) + 7) % 7;
+  return addCalendarDays(
+    today,
+    offset || (position > 0 && words.at(position - 1) === "proximo" ? 7 : 0),
+  );
 }
 
-function formatRequestedDate(date?: string | null) {
-  switch (date) {
-    case "2026-06-01":
-      return "lunes";
-    case "2026-06-02":
-      return "martes";
-    case "2026-06-03":
-      return "miércoles";
-    case "2026-06-04":
-      return "jueves";
-    case "2026-06-05":
-      return "viernes";
-    default:
-      return date ?? null;
-  }
+export function getMedicalScopeReply(message: string): ReceptionAction | null {
+  const text = normalize(message);
+  if (!isSeriousMedicalMessage(text)) return null;
+  return {
+    type: "reply",
+    message:
+      "Esto es una demo ficticia de portfolio y no puede valorar urgencias ni dar diagnóstico. Si tienes síntomas fuertes, dificultad para respirar, dolor en el pecho o algo que te preocupe, llama a urgencias o acude a un centro sanitario real.",
+  };
 }
 
 function isSeriousMedicalMessage(text: string) {
@@ -171,18 +189,14 @@ export function getFallbackReceptionAction(
   message: string,
   appointments: Appointment[],
   context: FallbackContext = {},
+  now = new Date(),
 ): ReceptionAction {
   const text = normalize(message);
-  const requestedDate =
-    inferRequestedDate(message) ?? context.requestedDate ?? null;
+  const mentionedDate = inferRequestedDate(message, now);
+  const requestedDate = mentionedDate ?? context.requestedDate ?? null;
 
-  if (isSeriousMedicalMessage(text)) {
-    return {
-      type: "reply",
-      message:
-        "Esto es una demo ficticia de portfolio y no puede valorar urgencias ni dar diagnóstico. Si tienes síntomas fuertes, dificultad para respirar, dolor en el pecho o algo que te preocupe, llama a urgencias o acude a un centro sanitario real.",
-    };
-  }
+  const medicalScopeReply = getMedicalScopeReply(message);
+  if (medicalScopeReply) return medicalScopeReply;
 
   if (context.completedBooking && isThanksMessage(text)) {
     return {
@@ -194,19 +208,26 @@ export function getFallbackReceptionAction(
   if (
     context.hasPendingSlotProposal &&
     context.pendingTreatmentId &&
-    wantsToAdjustActiveProposal(text)
+    (mentionedDate || wantsToAdjustActiveProposal(text))
   ) {
-    const slots = findAvailableSlots(appointments, {
-      treatmentId: context.pendingTreatmentId,
-      date: requestedDate ?? undefined,
-    });
+    const { slots, alternativeMessage } = proposeAppointmentSlots(
+      appointments,
+      context.pendingTreatmentId,
+      requestedDate,
+      now,
+    );
+    if (slots.length === 0) {
+      return { type: "reply", message: alternativeMessage!, requestedDate };
+    }
     const requestedDateLabel = formatRequestedDate(requestedDate);
 
     return {
       type: "propose_slots",
-      message: requestedDateLabel
-        ? `Claro, te miro opciones para el ${requestedDateLabel}. Elige la que mejor te venga.`
-        : "Claro, te miro otras opciones con lo que ya me contaste. Elige la que mejor te venga.",
+      message:
+        alternativeMessage ??
+        (requestedDateLabel
+          ? `Claro, te miro opciones para el ${requestedDateLabel}. Elige la que mejor te venga.`
+          : "Claro, te miro otras opciones con lo que ya me contaste. Elige la que mejor te venga."),
       slots,
       requestedDate,
     };
@@ -228,17 +249,24 @@ export function getFallbackReceptionAction(
 
   if (context.pendingAppointmentTriage) {
     const treatmentId = inferTreatmentId(text) ?? "general";
-    const slots = findAvailableSlots(appointments, {
+    const { slots, alternativeMessage } = proposeAppointmentSlots(
+      appointments,
       treatmentId,
-      date: requestedDate ?? undefined,
-    });
+      requestedDate,
+      now,
+    );
+    if (slots.length === 0) {
+      return { type: "reply", message: alternativeMessage!, requestedDate };
+    }
     const requestedDateLabel = formatRequestedDate(requestedDate);
 
     return {
       type: "propose_slots",
-      message: requestedDateLabel
-        ? `Vale, con eso ya te enseño huecos para el ${requestedDateLabel}. Elige el que mejor te venga y lo dejamos apuntado.`
-        : "Vale, con eso ya te enseño huecos que pueden encajar. Elige el que mejor te venga y lo dejamos apuntado.",
+      message:
+        alternativeMessage ??
+        (requestedDateLabel
+          ? `Vale, con eso ya te enseño huecos para el ${requestedDateLabel}. Elige el que mejor te venga y lo dejamos apuntado.`
+          : "Vale, con eso ya te enseño huecos que pueden encajar. Elige el que mejor te venga y lo dejamos apuntado."),
       slots,
       requestedDate,
     };
@@ -312,17 +340,24 @@ export function getFallbackReceptionAction(
       };
     }
 
-    const slots = findAvailableSlots(appointments, {
+    const { slots, alternativeMessage } = proposeAppointmentSlots(
+      appointments,
       treatmentId,
-      date: requestedDate ?? undefined,
-    });
+      requestedDate,
+      now,
+    );
+    if (slots.length === 0) {
+      return { type: "reply", message: alternativeMessage!, requestedDate };
+    }
     const requestedDateLabel = formatRequestedDate(requestedDate);
 
     return {
       type: "propose_slots",
-      message: requestedDateLabel
-        ? `Perfecto, para el ${requestedDateLabel} tengo estos huecos. Elige el que mejor te venga y lo dejamos apuntado.`
-        : "Perfecto, con lo que me cuentas estos huecos pueden encajar bien. Elige el que mejor te venga y lo dejamos apuntado.",
+      message:
+        alternativeMessage ??
+        (requestedDateLabel
+          ? `Perfecto, para el ${requestedDateLabel} tengo estos huecos. Elige el que mejor te venga y lo dejamos apuntado.`
+          : "Perfecto, con lo que me cuentas estos huecos pueden encajar bien. Elige el que mejor te venga y lo dejamos apuntado."),
       slots,
       requestedDate,
     };

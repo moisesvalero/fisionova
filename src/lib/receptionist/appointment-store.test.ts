@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   bookDemoAppointment,
@@ -6,6 +6,12 @@ import {
   requestDemoAppointment,
   resetDemoAppointmentStore,
 } from "./appointment-store";
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-01T07:00:00Z"));
+});
+afterEach(() => vi.useRealTimers());
 
 describe("appointment store", () => {
   it("keeps booked appointments in the backend demo store", () => {

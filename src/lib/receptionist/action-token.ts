@@ -1,49 +1,83 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
+
+import type { Appointment } from "./types";
 
 type AppointmentEmailAction = "confirm" | "cancel";
-
-type AppointmentActionPayload = {
+export type AppointmentActionPayload = {
   appointmentId: string;
   action: AppointmentEmailAction;
+  slotVersion?: string;
   exp: number;
 };
 
-function getSecret() {
-  return (
-    process.env.APPOINTMENT_ACTION_SECRET ??
-    process.env.DOCTOR_DASHBOARD_PIN ??
-    "fisionova-demo-action-secret"
-  );
-}
+const developmentSecret = randomBytes(32);
 
 function sign(value: string) {
-  return createHmac("sha256", getSecret()).update(value).digest("base64url");
+  const secret = process.env.APPOINTMENT_ACTION_SECRET;
+  if (!secret && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return null;
+  }
+
+  return createHmac("sha256", secret || developmentSecret)
+    .update(value)
+    .digest("base64url");
+}
+
+export function getAppointmentSlotVersion(
+  appointment: Pick<
+    Appointment,
+    "date" | "time" | "therapistId" | "treatmentId"
+  >,
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        appointment.date,
+        appointment.time,
+        appointment.therapistId,
+        appointment.treatmentId,
+      ]),
+    )
+    .digest("base64url");
 }
 
 export function createAppointmentActionToken(
-  appointmentId: string,
+  appointment: Pick<
+    Appointment,
+    "id" | "date" | "time" | "therapistId" | "treatmentId"
+  >,
   action: AppointmentEmailAction,
   ttlMs = 1000 * 60 * 60 * 24 * 7,
 ) {
   const payload = Buffer.from(
     JSON.stringify({
-      appointmentId,
+      appointmentId: appointment.id,
       action,
+      slotVersion: getAppointmentSlotVersion(appointment),
       exp: Date.now() + ttlMs,
     } satisfies AppointmentActionPayload),
   ).toString("base64url");
 
-  return `${payload}.${sign(payload)}`;
+  const signature = sign(payload);
+  return signature ? `${payload}.${signature}` : null;
 }
 
-export function verifyAppointmentActionToken(token: string) {
-  const [payload, signature] = token.split(".");
-
-  if (!payload || !signature) {
-    return null;
-  }
+export function verifyAppointmentActionToken(
+  token: string,
+): AppointmentActionPayload | null {
+  if (token.length > 2048) return null;
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra !== undefined) return null;
+  if (!/^[\w-]+$/.test(payload) || !/^[\w-]+$/.test(signature)) return null;
 
   const expected = sign(payload);
+  if (!expected) return null;
+
   const receivedBuffer = Buffer.from(signature);
   const expectedBuffer = Buffer.from(expected);
 
@@ -54,23 +88,30 @@ export function verifyAppointmentActionToken(token: string) {
     return null;
   }
 
-  let parsed: AppointmentActionPayload;
-
   try {
-    parsed = JSON.parse(
+    const parsed: Partial<AppointmentActionPayload> | null = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8"),
-    ) as AppointmentActionPayload;
+    );
+    if (
+      !parsed ||
+      typeof parsed.appointmentId !== "string" ||
+      !parsed.appointmentId ||
+      (parsed.action !== "confirm" && parsed.action !== "cancel") ||
+      typeof parsed.exp !== "number" ||
+      !Number.isSafeInteger(parsed.exp) ||
+      parsed.exp <= Date.now() ||
+      (parsed.slotVersion !== undefined &&
+        typeof parsed.slotVersion !== "string")
+    ) {
+      return null;
+    }
+    return {
+      appointmentId: parsed.appointmentId,
+      action: parsed.action,
+      exp: parsed.exp,
+      slotVersion: parsed.slotVersion,
+    };
   } catch {
     return null;
   }
-
-  if (
-    !parsed.appointmentId ||
-    (parsed.action !== "confirm" && parsed.action !== "cancel") ||
-    parsed.exp < Date.now()
-  ) {
-    return null;
-  }
-
-  return parsed;
 }

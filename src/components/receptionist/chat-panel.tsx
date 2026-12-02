@@ -1,9 +1,10 @@
 "use client";
 
 import { Check, Clock3, Send, Sparkles, X } from "lucide-react";
-import { useEffect, useRef, type FormEvent } from "react";
+import { useEffect, useRef, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
+import { therapists } from "@/lib/receptionist/demo-data";
 import type {
   AppointmentSlot,
   ChatMessage,
@@ -21,20 +22,40 @@ type ChatPanelProps = {
   managePending?: boolean;
   bookingPending: boolean;
   className?: string;
-  inputId?: string;
-  mode?: "inline" | "modal";
-  onInputFocus?: () => void;
-  onClose?: () => void;
+  actions: ReactNode;
+  checkingAvailability: boolean;
+  demo: boolean;
+  bookingDetails: PatientDetails | null;
+  draft: string;
+  onDraftChange: (draft: string) => void;
+  onClose: () => void;
   onSubmit: (message: string) => void;
   onSelectSlot: (slot: AppointmentSlot) => void;
   onConfirmBooking: (details: PatientDetails) => void;
   onVerifyManagedAppointment?: (details: PatientVerification) => void;
 };
 
-function formatShortDate(date: string) {
-  const [, month, day] = date.split("-");
+const demoPatient: PatientDetails = {
+  patientName: "Alba Demo",
+  patientEmail: "alba@example.test",
+  patientPhone: "600000001",
+};
 
-  return month && day ? `${day}/${month}` : date;
+function fillDemoPatient(button: HTMLButtonElement) {
+  const form = button.form;
+  for (const [field, value] of Object.entries(demoPatient)) {
+    const input = form?.elements.namedItem(field);
+    if (input instanceof HTMLInputElement) input.value = value;
+  }
+}
+
+function describeSlot(slot: AppointmentSlot) {
+  const date = new Intl.DateTimeFormat("es-ES", {
+    dateStyle: "long",
+    timeZone: "UTC",
+  }).format(new Date(`${slot.date}T12:00:00Z`));
+  const therapist = therapists.find(({ id }) => id === slot.therapistId);
+  return [`${date}, ${slot.time}`, therapist?.name].filter(Boolean).join(" · ");
 }
 
 export function ChatPanel({
@@ -46,9 +67,12 @@ export function ChatPanel({
   managePending = false,
   bookingPending,
   className,
-  inputId = "receptionist-message",
-  mode = "inline",
-  onInputFocus,
+  actions,
+  checkingAvailability,
+  demo,
+  bookingDetails,
+  draft,
+  onDraftChange,
   onClose,
   onSubmit,
   onSelectSlot,
@@ -62,7 +86,7 @@ export function ChatPanel({
       return;
     }
 
-    bottomRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
+    bottomRef.current.scrollIntoView({ block: "nearest" });
   }, [
     messages,
     pending,
@@ -75,14 +99,13 @@ export function ChatPanel({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const formData = new FormData(event.currentTarget);
-    const message = String(formData.get("message") ?? "").trim();
+    const message = draft.trim();
 
     if (!message) {
       return;
     }
 
-    event.currentTarget.reset();
+    onDraftChange("");
     onSubmit(message);
   }
 
@@ -117,9 +140,7 @@ export function ChatPanel({
     <section
       className={cn(
         "chat-panel-motion glass shadow-elegant border-border/60 flex w-full flex-col overflow-hidden rounded-xl border",
-        mode === "modal"
-          ? "modal-panel h-[min(62dvh,560px)] max-h-[calc(var(--chat-viewport-height,100dvh)-0.75rem)] max-w-4xl sm:h-auto sm:max-h-[calc(100svh-3rem)]"
-          : "chat-panel-inline max-w-md",
+        "modal-panel h-[min(68dvh,600px)] max-h-[calc(var(--chat-viewport-height,100dvh)-0.75rem)] max-w-4xl sm:h-auto sm:max-h-[calc(100svh-3rem)]",
         className,
       )}
     >
@@ -139,47 +160,58 @@ export function ChatPanel({
             Recepción online
           </p>
           <p className="text-muted-foreground text-[11px] sm:text-xs">
-            En línea, responde al instante
+            {demo
+              ? "Clínica ficticia · Usa datos de ejemplo"
+              : "Solicitudes y gestión de citas"}
           </p>
         </div>
-        {mode === "modal" && onClose ? (
-          <button
-            type="button"
-            className="text-foreground hover:bg-charcoal/10 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors"
-            onClick={onClose}
-            aria-label="Cerrar chat"
-          >
-            <X className="h-5 w-5" aria-hidden="true" />
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className="text-foreground hover:bg-charcoal/10 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors"
+          onClick={onClose}
+          aria-label="Cerrar chat"
+          data-initial-focus
+        >
+          <X className="h-5 w-5" aria-hidden="true" />
+        </button>
       </header>
 
       <div
         className={cn(
           "chat-panel-messages bg-background/40 space-y-3 overflow-y-auto px-4 py-4 sm:px-5 sm:py-5",
-          mode === "modal"
-            ? "min-h-0 flex-1 scroll-pb-4 md:max-h-[min(64vh,680px)] md:min-h-[420px] md:px-8 md:py-7"
-            : "max-h-[184px] min-h-[132px] sm:max-h-[340px] sm:min-h-[220px]",
+          "min-h-0 flex-1 scroll-pb-4 md:max-h-[min(64vh,680px)] md:min-h-[420px] md:px-8 md:py-7",
         )}
       >
-        {messages.map((message) => (
-          <div
-            key={message.id}
-            className={`message-pop animate-fade-up flex ${
-              message.role === "user" ? "justify-end" : "justify-start"
-            }`}
-          >
+        <div
+          role="log"
+          aria-label="Mensajes de recepción"
+          aria-relevant="additions"
+          className="space-y-3"
+        >
+          {messages.map((message) => (
             <div
-              className={`max-w-[88%] px-3.5 py-2 text-xs leading-relaxed sm:max-w-[85%] sm:px-4 sm:py-2.5 sm:text-sm ${
-                message.role === "user"
-                  ? "bg-charcoal text-cream rounded-2xl rounded-br-md"
-                  : "border-border/60 bg-card text-foreground rounded-2xl rounded-bl-md border"
+              key={message.id}
+              className={`message-pop animate-fade-up flex ${
+                message.role === "user" ? "justify-end" : "justify-start"
               }`}
             >
-              {message.content}
+              <div
+                className={`max-w-[88%] px-3.5 py-2 text-xs leading-relaxed sm:max-w-[85%] sm:px-4 sm:py-2.5 sm:text-sm ${
+                  message.role === "user"
+                    ? "bg-charcoal text-cream rounded-2xl rounded-br-md"
+                    : "border-border/60 bg-card text-foreground rounded-2xl rounded-bl-md border"
+                }`}
+              >
+                <span className="sr-only">
+                  {message.role === "user" ? "Tú: " : "Virgi: "}
+                </span>
+                {message.content}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
+
+        {actions}
 
         {proposedSlots.length > 0 ? (
           <div className="animate-fade-up border-border/60 bg-card grid gap-2 rounded-2xl rounded-bl-md border p-3">
@@ -189,9 +221,10 @@ export function ChatPanel({
                 type="button"
                 className="magic-button bg-sage text-sage-foreground hover:bg-sage/90 inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-md px-3 py-2.5 text-sm font-medium transition-colors sm:min-h-0 sm:py-2 sm:text-xs"
                 onClick={() => onSelectSlot(slot)}
+                disabled={bookingPending || managePending || pending}
               >
                 <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
-                Elegir {formatShortDate(slot.date)} · {slot.time}
+                Elegir {describeSlot(slot)}
               </button>
             ))}
           </div>
@@ -203,15 +236,27 @@ export function ChatPanel({
             onSubmit={handleBookingSubmit}
           >
             <div>
-              <p className="text-sm font-medium">Te tomo los datos</p>
+              <p className="text-sm font-medium">Solicita este hueco</p>
               <p className="text-muted-foreground mt-1 text-xs">
-                {formatShortDate(selectedSlot.date)} · {selectedSlot.time}
+                {describeSlot(selectedSlot)}
               </p>
             </div>
+            {demo ? (
+              <button
+                type="button"
+                className="justify-self-start text-sm underline"
+                onClick={(event) => fillDemoPatient(event.currentTarget)}
+                disabled={bookingPending}
+              >
+                Usar paciente de prueba
+              </button>
+            ) : null}
             <label className="grid gap-1.5 text-xs font-medium">
               Nombre
               <input
                 name="patientName"
+                defaultValue={bookingDetails?.patientName}
+                autoComplete="off"
                 className="border-border bg-background focus:ring-ring/40 rounded-md border px-3 py-2 text-base font-normal outline-none focus:ring-2 sm:text-sm"
                 placeholder="Tu nombre"
                 disabled={bookingPending}
@@ -222,6 +267,8 @@ export function ChatPanel({
               Email
               <input
                 name="patientEmail"
+                defaultValue={bookingDetails?.patientEmail}
+                autoComplete="off"
                 type="email"
                 className="border-border bg-background focus:ring-ring/40 rounded-md border px-3 py-2 text-base font-normal outline-none focus:ring-2 sm:text-sm"
                 placeholder="tu@email.com"
@@ -233,6 +280,8 @@ export function ChatPanel({
               Teléfono
               <input
                 name="patientPhone"
+                defaultValue={bookingDetails?.patientPhone}
+                autoComplete="off"
                 type="tel"
                 className="border-border bg-background focus:ring-ring/40 rounded-md border px-3 py-2 text-base font-normal outline-none focus:ring-2 sm:text-sm"
                 placeholder="600 000 000"
@@ -241,7 +290,9 @@ export function ChatPanel({
               />
             </label>
             <Button type="submit" size="sm" disabled={bookingPending}>
-              {bookingPending ? "Un momentito..." : "Dejarlo apuntado"}
+              {bookingPending
+                ? "Enviando solicitud…"
+                : "Enviar solicitud de cita"}
             </Button>
           </form>
         ) : null}
@@ -258,16 +309,29 @@ export function ChatPanel({
                   : "Busco tu cita"}
               </p>
               <p className="text-muted-foreground mt-1 text-xs">
-                Necesito el email y teléfono con los que reservaste.
+                {demo
+                  ? "Introduce el correo y el teléfono de la reserva de prueba."
+                  : "Introduce el correo y el teléfono con los que reservaste."}
               </p>
             </div>
+            {demo ? (
+              <button
+                type="button"
+                className="justify-self-start text-sm underline"
+                onClick={(event) => fillDemoPatient(event.currentTarget)}
+                disabled={managePending}
+              >
+                Usar paciente de prueba
+              </button>
+            ) : null}
             <label className="grid gap-1.5 text-xs font-medium">
               Email
               <input
                 name="patientEmail"
                 type="email"
+                autoComplete="off"
                 className="border-border bg-background focus:ring-ring/40 rounded-md border px-3 py-2 text-base font-normal outline-none focus:ring-2 sm:text-sm"
-                placeholder="tu@email.com"
+                placeholder={demo ? "alba@example.test" : "tu@email.com"}
                 disabled={managePending}
                 required
               />
@@ -284,20 +348,18 @@ export function ChatPanel({
               />
             </label>
             <Button type="submit" size="sm" disabled={managePending}>
-              {managePending
-                ? "Un momentito..."
-                : manageOperation === "cancel"
-                  ? "Anular mi cita"
-                  : "Ver opciones de cambio"}
+              {managePending ? "Buscando…" : "Buscar mis citas"}
             </Button>
           </form>
         ) : null}
 
         {pending ? (
-          <div className="animate-fade-up flex justify-start">
+          <div role="status" className="animate-fade-up flex justify-start">
             <div className="border-border/60 bg-card text-muted-foreground inline-flex max-w-[85%] items-center gap-2 rounded-2xl rounded-bl-md border px-4 py-2.5 text-sm">
               <span className="animate-pulse-dot bg-sage h-2 w-2 rounded-full" />
-              Un momentito, te leo...
+              {checkingAvailability
+                ? "Consultando horarios…"
+                : "Virgi está preparando la respuesta…"}
             </div>
           </div>
         ) : null}
@@ -308,34 +370,34 @@ export function ChatPanel({
         <div className="chat-panel-meta text-muted-foreground mb-2.5 flex items-center justify-between gap-3 text-[10px] sm:mb-3 sm:text-[11px]">
           <span className="inline-flex items-center gap-1.5">
             <Clock3 className="h-3.5 w-3.5" aria-hidden="true" />
-            Agenda en tiempo real
+            {demo ? "Agenda de prueba" : "Disponibilidad de citas"}
           </span>
-          <span>Confirmación por email</span>
+          <span>{demo ? "Correo de ejemplo" : "Confirmación por correo"}</span>
         </div>
         <form
           className="chat-input-shell border-border/70 bg-background/80 focus-within:ring-ring/40 flex items-center gap-2 rounded-lg border px-2 py-1.5 transition-shadow focus-within:ring-2"
           suppressHydrationWarning
           onSubmit={handleSubmit}
         >
-          <label className="sr-only" htmlFor={inputId}>
+          <label className="sr-only" htmlFor="receptionist-message">
             Mensaje para recepción
           </label>
           <input
-            id={inputId}
+            id="receptionist-message"
             name="message"
             className="text-foreground placeholder:text-muted-foreground flex-1 bg-transparent px-2 py-1.5 text-base outline-none sm:py-2 sm:text-sm"
             placeholder="Escribe un mensaje..."
-            disabled={pending}
-            autoFocus={false}
+            disabled={pending || bookingPending || managePending}
+            value={draft}
+            maxLength={700}
+            onChange={(event) => onDraftChange(event.currentTarget.value)}
             suppressHydrationWarning
-            onClick={mode === "inline" ? onInputFocus : undefined}
-            onFocus={mode === "inline" ? onInputFocus : undefined}
           />
           <Button
             type="submit"
             size="icon"
             className="magic-button bg-primary text-primary-foreground h-10 w-10 shrink-0 hover:opacity-90 sm:h-9 sm:w-9"
-            disabled={pending}
+            disabled={pending || bookingPending || managePending}
           >
             <Send className="size-4" aria-hidden="true" />
             <span className="sr-only">

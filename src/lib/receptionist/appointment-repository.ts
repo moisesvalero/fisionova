@@ -12,7 +12,7 @@ import {
   resetDemoAppointmentStore,
   updateDemoAppointmentStatus,
 } from "./appointment-store";
-import { seedAppointments } from "./demo-data";
+import { isDemoSession } from "./demo-context";
 import type { Appointment } from "./types";
 
 type AppointmentInput = Omit<Appointment, "id" | "status">;
@@ -34,7 +34,7 @@ type AppointmentRow = {
 };
 
 function getSupabase() {
-  return createSupabaseAdminClient();
+  return isDemoSession() ? null : createSupabaseAdminClient();
 }
 
 function toAppointment(row: AppointmentRow): Appointment {
@@ -251,21 +251,33 @@ export async function confirmAppointmentRequest(appointmentId: string) {
   };
 }
 
-export async function cancelAppointmentRequest(appointmentId: string) {
+export async function cancelAppointmentRequest(
+  appointmentId: string,
+  expected?: Appointment,
+) {
   const supabase = getSupabase();
 
   if (!supabase) {
     return cancelDemoAppointment(appointmentId);
   }
 
-  const { error } = await supabase
+  let query = supabase
     .from("appointments")
     .update({ status: "cancelled" })
     .eq("id", appointmentId);
-
-  if (error) {
-    throw new Error(error.message);
+  if (expected) {
+    query = query
+      .eq("date", expected.date)
+      .eq("time", expected.time)
+      .eq("therapist_id", expected.therapistId)
+      .eq("status", expected.status)
+      .eq("treatment_id", expected.treatmentId)
+      .eq("patient_email", expected.patientEmail)
+      .eq("patient_phone", expected.patientPhone);
   }
+  const { data, error } = await query.select("id").maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error("Appointment changed");
 
   return listAppointments();
 }
@@ -301,6 +313,7 @@ export async function moveAppointmentRequest(
       "date" | "time" | "therapistId" | "treatmentId" | "notes" | "wantsEarlier"
     >
   >,
+  expected?: Appointment,
 ) {
   const supabase = getSupabase();
 
@@ -322,7 +335,7 @@ export async function moveAppointmentRequest(
     });
   }
 
-  const { error } = await supabase
+  let query = supabase
     .from("appointments")
     .update({
       date: changes.date,
@@ -335,6 +348,18 @@ export async function moveAppointmentRequest(
     })
     .eq("id", appointmentId);
 
+  if (expected) {
+    query = query
+      .eq("date", expected.date)
+      .eq("time", expected.time)
+      .eq("therapist_id", expected.therapistId)
+      .eq("status", expected.status)
+      .eq("treatment_id", expected.treatmentId)
+      .eq("patient_email", expected.patientEmail)
+      .eq("patient_phone", expected.patientPhone);
+  }
+  const { data, error } = await query.select("id").maybeSingle();
+  if (!data && !error) throw new Error("Appointment changed");
   if (error) {
     throw new Error(error.message);
   }
@@ -343,28 +368,10 @@ export async function moveAppointmentRequest(
 }
 
 export async function resetAppointments() {
-  const supabase = getSupabase();
-
-  if (!supabase) {
-    return resetDemoAppointmentStore();
+  if (getSupabase()) {
+    throw new Error(
+      "El reinicio solo está disponible en la agenda de demostración.",
+    );
   }
-
-  const { error: deleteError } = await supabase
-    .from("appointments")
-    .delete()
-    .neq("id", "");
-
-  if (deleteError) {
-    throw new Error(deleteError.message);
-  }
-
-  const { error: insertError } = await supabase
-    .from("appointments")
-    .insert(seedAppointments.map(toRow));
-
-  if (insertError) {
-    throw new Error(insertError.message);
-  }
-
-  return listAppointments();
+  return resetDemoAppointmentStore();
 }

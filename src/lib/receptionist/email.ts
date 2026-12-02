@@ -13,9 +13,26 @@ function escapeHtml(value: string) {
     .replaceAll("'", "&#39;");
 }
 
+function actionLinks(confirmUrl: string, cancelUrl: string) {
+  return `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 24px;">
+                  <tr>
+                    <td style="padding-right:10px;">
+                      <a href="${confirmUrl}" style="display:inline-block;background:#22312d;color:#fffaf2;text-decoration:none;border-radius:10px;padding:12px 16px;font-weight:700;font-size:14px;">Confirmar</a>
+                    </td>
+                    <td>
+                      <a href="${cancelUrl}" style="display:inline-block;background:#f4f0e8;color:#22312d;text-decoration:none;border:1px solid #e1dacd;border-radius:10px;padding:11px 16px;font-weight:700;font-size:14px;">Cancelar</a>
+                    </td>
+                  </tr>
+                </table>`;
+}
+
 export function buildAppointmentEmail(
   type: EmailEventType,
-  appointment: Appointment,
+  appointment: Pick<
+    Appointment,
+    "id" | "patientName" | "treatmentId" | "therapistId" | "date" | "time"
+  >,
+  { preview = false }: { preview?: boolean } = {},
 ) {
   const treatment = treatments.find(
     (item) => item.id === appointment.treatmentId,
@@ -53,18 +70,20 @@ export function buildAppointmentEmail(
   const appUrl =
     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ??
     "http://localhost:3000";
-  const confirmUrl = escapeHtml(
-    `${appUrl}/api/appointments/respond?token=${createAppointmentActionToken(
-      appointment.id,
-      "confirm",
-    )}`,
-  );
-  const cancelUrl = escapeHtml(
-    `${appUrl}/api/appointments/respond?token=${createAppointmentActionToken(
-      appointment.id,
-      "cancel",
-    )}`,
-  );
+  const allowActions =
+    !preview && type !== "cancellation" && type !== "waitlist_offer";
+  const confirmToken = allowActions
+    ? createAppointmentActionToken(appointment, "confirm")
+    : null;
+  const cancelToken = allowActions
+    ? createAppointmentActionToken(appointment, "cancel")
+    : null;
+  const confirmUrl = confirmToken
+    ? escapeHtml(`${appUrl}/api/appointments/respond?token=${confirmToken}`)
+    : null;
+  const cancelUrl = cancelToken
+    ? escapeHtml(`${appUrl}/api/appointments/respond?token=${cancelToken}`)
+    : null;
   const changeFallback =
     type === "modification"
       ? [
@@ -95,8 +114,9 @@ export function buildAppointmentEmail(
       `Clinica: ${clinicProfile.address}`,
       `Telefono: ${clinicProfile.phone}`,
       "",
-      `Confirmar cita: ${confirmUrl}`,
-      `Cancelar cita: ${cancelUrl}`,
+      ...(confirmUrl && cancelUrl
+        ? [`Confirmar cita: ${confirmUrl}`, `Cancelar cita: ${cancelUrl}`]
+        : []),
       "",
       "Este email pertenece a una demo tecnica de Moises Valero.",
       `Portfolio: ${portfolioUrl}`,
@@ -136,16 +156,13 @@ export function buildAppointmentEmail(
                     <td align="right" style="padding:12px 0;font-size:14px;font-weight:700;">${escapeHtml(clinicProfile.address)}</td>
                   </tr>
                 </table>
-                <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 24px;">
-                  <tr>
-                    <td style="padding-right:10px;">
-                      <a href="${confirmUrl}" style="display:inline-block;background:#22312d;color:#fffaf2;text-decoration:none;border-radius:10px;padding:12px 16px;font-weight:700;font-size:14px;">Confirmar</a>
-                    </td>
-                    <td>
-                      <a href="${cancelUrl}" style="display:inline-block;background:#f4f0e8;color:#22312d;text-decoration:none;border:1px solid #e1dacd;border-radius:10px;padding:11px 16px;font-weight:700;font-size:14px;">Cancelar</a>
-                    </td>
-                  </tr>
-                </table>
+                ${
+                  confirmUrl && cancelUrl
+                    ? actionLinks(confirmUrl, cancelUrl)
+                    : preview
+                      ? '<p style="font-size:14px;color:#516c5e;">Correo de ejemplo de FisioNova.</p>'
+                      : ""
+                }
                 ${changeFallbackHtml}
                 <p style="margin:0;font-size:12px;line-height:1.5;color:#7b857f;">Demo tecnica desarrollada por Moises Valero. Portfolio: <a href="${portfolioUrl}" style="color:#4f625b;text-decoration:underline;">moisesvalero.es</a></p>
               </td>

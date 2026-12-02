@@ -19,6 +19,9 @@ function resolveAppUrl(value: string | undefined) {
 const envSchema = z.object({
   NEXT_PUBLIC_APP_URL: z.url().default(defaultAppUrl),
   NEXT_PUBLIC_SUPABASE_URL: z.url().optional(),
+  PUBLIC_BOOKING_MODE: z.enum(["demo", "persistent"]).default("demo"),
+  DEMO_SUPABASE_URL: z.url().optional(),
+  DEMO_SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
   NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(1).optional(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
   NEXT_PUBLIC_SANITY_PROJECT_ID: z.string().min(1).optional(),
@@ -41,20 +44,27 @@ const envSchema = z.object({
 
 export const env = envSchema.parse({
   NEXT_PUBLIC_APP_URL: resolveAppUrl(process.env.NEXT_PUBLIC_APP_URL),
-  NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-  SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-  NEXT_PUBLIC_SANITY_PROJECT_ID: process.env.NEXT_PUBLIC_SANITY_PROJECT_ID,
-  NEXT_PUBLIC_SANITY_DATASET: process.env.NEXT_PUBLIC_SANITY_DATASET,
-  SANITY_API_READ_TOKEN: process.env.SANITY_API_READ_TOKEN,
-  OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
-  OPENROUTER_MODEL: process.env.OPENROUTER_MODEL,
-  GEMINI_API_KEY: process.env.GEMINI_API_KEY,
-  GEMINI_MODEL: process.env.GEMINI_MODEL,
-  RESEND_API_KEY: process.env.RESEND_API_KEY,
-  RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
-  RESEND_REPLY_TO_EMAIL: process.env.RESEND_REPLY_TO_EMAIL,
-  RESEND_TEST_RECIPIENT: process.env.RESEND_TEST_RECIPIENT,
-  DOCTOR_DASHBOARD_PIN: process.env.DOCTOR_DASHBOARD_PIN,
-  APPOINTMENT_ACTION_SECRET: process.env.APPOINTMENT_ACTION_SECRET,
+  NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || undefined,
+  PUBLIC_BOOKING_MODE: process.env.PUBLIC_BOOKING_MODE || undefined,
+  DEMO_SUPABASE_URL: process.env.DEMO_SUPABASE_URL || undefined,
+  DEMO_SUPABASE_SERVICE_ROLE_KEY:
+    process.env.DEMO_SUPABASE_SERVICE_ROLE_KEY || undefined,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY:
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || undefined,
+  SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || undefined,
+  NEXT_PUBLIC_SANITY_PROJECT_ID:
+    process.env.NEXT_PUBLIC_SANITY_PROJECT_ID || undefined,
+  NEXT_PUBLIC_SANITY_DATASET:
+    process.env.NEXT_PUBLIC_SANITY_DATASET || undefined,
+  SANITY_API_READ_TOKEN: process.env.SANITY_API_READ_TOKEN || undefined,
+  OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY || undefined,
+  OPENROUTER_MODEL: process.env.OPENROUTER_MODEL || undefined,
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY || undefined,
+  GEMINI_MODEL: process.env.GEMINI_MODEL || undefined,
+  RESEND_API_KEY: process.env.RESEND_API_KEY || undefined,
+  RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL || undefined,
+  RESEND_REPLY_TO_EMAIL: process.env.RESEND_REPLY_TO_EMAIL || undefined,
+  RESEND_TEST_RECIPIENT: process.env.RESEND_TEST_RECIPIENT || undefined,
+  DOCTOR_DASHBOARD_PIN: process.env.DOCTOR_DASHBOARD_PIN || undefined,
+  APPOINTMENT_ACTION_SECRET: process.env.APPOINTMENT_ACTION_SECRET || undefined,
 });

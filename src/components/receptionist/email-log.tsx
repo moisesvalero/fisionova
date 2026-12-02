@@ -4,7 +4,10 @@ import type { EmailLogItem } from "@/lib/receptionist/types";
 import { cn } from "@/lib/utils";
 
 type EmailLogProps = {
-  emails: EmailLogItem[];
+  emails: (EmailLogItem & { html?: string })[];
+  preview?: boolean;
+  onRetry?: (id: string) => void;
+  retrying?: boolean;
   compact?: boolean;
   className?: string;
 };
@@ -12,6 +15,9 @@ type EmailLogProps = {
 export function EmailLog({
   emails,
   compact = false,
+  preview = false,
+  onRetry,
+  retrying = false,
   className,
 }: EmailLogProps) {
   const visibleEmails = compact ? emails.slice(0, 2) : emails;
@@ -44,7 +50,8 @@ export function EmailLog({
               compact ? "leading-5" : "leading-6",
             )}
           >
-            Los emails apareceran aqui al confirmar, modificar o cancelar citas.
+            Los correos aparecerán aquí al confirmar, modificar o cancelar
+            citas.
           </p>
         ) : (
           visibleEmails.map((email) => (
@@ -55,10 +62,34 @@ export function EmailLog({
               <div className="flex items-start justify-between gap-3">
                 <p className="text-sm font-medium">{email.subject}</p>
                 <span className="text-sage text-xs font-semibold uppercase">
-                  {email.status}
+                  {email.status === "simulated"
+                    ? "Simulado"
+                    : email.status === "sent"
+                      ? "Enviado"
+                      : "Fallido"}
                 </span>
               </div>
               <p className="mt-1 text-xs text-zinc-500">{email.recipient}</p>
+              {preview && email.status === "simulated" && email.html ? (
+                <iframe
+                  className="pointer-events-none mt-3 h-[36rem] w-full rounded-md border"
+                  title={email.subject}
+                  srcDoc={email.html}
+                  sandbox=""
+                  tabIndex={-1}
+                  loading="lazy"
+                />
+              ) : null}
+              {email.status === "failed" && onRetry ? (
+                <button
+                  className="text-primary mt-3 rounded-sm text-sm font-medium underline"
+                  disabled={retrying}
+                  onClick={() => onRetry(email.id)}
+                  type="button"
+                >
+                  Reintentar aviso
+                </button>
+              ) : null}
             </article>
           ))
         )}

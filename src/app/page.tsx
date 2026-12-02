@@ -1,5 +1,6 @@
 import { JsonLd } from "@/components/seo/json-ld";
 import { ReceptionistExperience } from "@/components/receptionist/receptionist-experience";
+import { env } from "@/lib/env";
 import {
   createSoftwareApplicationJsonLd,
   createWebsiteJsonLd,
@@ -10,7 +11,7 @@ export default function Home() {
     <main className="bg-background text-foreground min-h-screen">
       <JsonLd data={createWebsiteJsonLd()} />
       <JsonLd data={createSoftwareApplicationJsonLd()} />
-      <ReceptionistExperience />
+      <ReceptionistExperience demo={env.PUBLIC_BOOKING_MODE === "demo"} />
     </main>
   );
 }

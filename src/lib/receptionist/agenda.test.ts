@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { seedAppointments } from "./demo-data";
 import {
@@ -10,6 +10,12 @@ import {
   updateAppointment,
   updateAppointmentStatus,
 } from "./agenda";
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-01T07:00:00Z"));
+});
+afterEach(() => vi.useRealTimers());
 
 describe("agenda", () => {
   it("does not offer an already booked slot", () => {

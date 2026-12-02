@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import {
   ArrowRight,
   CalendarSearch,
@@ -35,10 +42,47 @@ import type {
   ReceptionAction,
 } from "@/lib/receptionist/types";
 
-type ManagedAppointment = {
-  appointment: Appointment;
+type AppointmentSummary = Pick<
+  Appointment,
+  "id" | "date" | "time" | "therapistId" | "treatmentId" | "status"
+>;
+
+type ManageOperation = "cancel" | "modify";
+
+type AppointmentSelection = {
+  appointments: AppointmentSummary[];
   contact: PatientVerification;
+  operation: ManageOperation;
 };
+
+type AppointmentChange = {
+  appointment: AppointmentSummary;
+  slot?: AppointmentSlot;
+};
+
+function formatAppointmentDate(date: string) {
+  return new Intl.DateTimeFormat("es-ES", {
+    dateStyle: "long",
+    timeZone: "UTC",
+  }).format(new Date(`${date}T12:00:00Z`));
+}
+
+function appointmentLabel(appointment: AppointmentSummary | AppointmentSlot) {
+  const date = formatAppointmentDate(appointment.date);
+  const therapist = therapists.find(({ id }) => id === appointment.therapistId);
+  const treatment = treatments.find(({ id }) => id === appointment.treatmentId);
+  return [`${date}, ${appointment.time}`, therapist?.name, treatment?.name]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function patchAppointment(action: object) {
+  return fetch("/api/appointments", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(action),
+  });
+}
 
 const assistantGreeting: ChatMessage = {
   id: "assistant-greeting",
@@ -77,8 +121,24 @@ const navigationLinks = [
   { label: "Contacto", href: "#contact" },
 ];
 
-export function ReceptionistExperience() {
+export function ReceptionistExperience({ demo = true }: { demo?: boolean }) {
   const pageRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const chatTrigger = useRef<HTMLElement | null>(null);
+  const submitting = useRef(false);
+  const availabilityRequest = useRef<AbortController | null>(null);
+  const messageSequence = useRef(0);
+  const [draft, setDraft] = useState("");
+  const [bookingDetails, setBookingDetails] = useState<PatientDetails | null>(
+    null,
+  );
+  const [bookingResult, setBookingResult] = useState<{
+    appointment: AppointmentSummary;
+    demo: boolean;
+  } | null>(null);
+  const [directTreatment, setDirectTreatment] = useState<string | null>(null);
+  const [directDate, setDirectDate] = useState("");
+  const [directDates, setDirectDates] = useState<string[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([assistantGreeting]);
   const [proposedSlots, setProposedSlots] = useState<AppointmentSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<AppointmentSlot | null>(
@@ -86,12 +146,12 @@ export function ReceptionistExperience() {
   );
   const [pending, setPending] = useState(false);
   const [bookingPending, setBookingPending] = useState(false);
-  const [manageOperation, setManageOperation] = useState<
-    "cancel" | "modify" | null
-  >(null);
+  const [manageOperation, setManageOperation] =
+    useState<ManageOperation | null>(null);
   const [managePending, setManagePending] = useState(false);
-  const [managedAppointment, setManagedAppointment] =
-    useState<ManagedAppointment | null>(null);
+  const [appointmentSelection, setAppointmentSelection] =
+    useState<AppointmentSelection | null>(null);
+  const [change, setChange] = useState<AppointmentChange | null>(null);
   const [isChatModalOpen, setIsChatModalOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [chatViewport, setChatViewport] = useState({
@@ -209,6 +269,16 @@ export function ReceptionistExperience() {
       return;
     }
 
+    const dialog = dialogRef.current;
+    if (dialog && typeof dialog.showModal === "function" && !dialog.open) {
+      dialog.showModal();
+    }
+
+    const initialFocus = dialog?.querySelector<HTMLElement>(
+      "[data-initial-focus]",
+    );
+    initialFocus?.focus();
+
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
@@ -234,26 +304,73 @@ export function ReceptionistExperience() {
       window.visualViewport?.removeEventListener("scroll", syncViewport);
       window.removeEventListener("resize", syncViewport);
       document.body.style.overflow = previousOverflow;
+      if (dialog?.open && typeof dialog.close === "function") {
+        dialog.close();
+      }
     };
   }, [isChatModalOpen]);
 
+  function openChat(trigger?: HTMLElement) {
+    chatTrigger.current =
+      trigger ?? (document.activeElement as HTMLElement | null);
+    setIsChatModalOpen(true);
+  }
+
+  function closeChat() {
+    dialogRef.current?.close?.();
+    setIsChatModalOpen(false);
+    chatTrigger.current?.focus();
+  }
+
+  function handleDialogKey(event: KeyboardEvent<HTMLDialogElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeChat();
+      return;
+    }
+    if (event.key !== "Tab") return;
+
+    const controls = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]',
+      ),
+    ).filter((control) => !control.closest("[hidden]"));
+    const first = controls[0];
+    const last = controls.at(-1);
+    const active = document.activeElement;
+    if (!first || !last) return;
+    if (
+      event.shiftKey &&
+      (active === first || !controls.includes(active as HTMLElement))
+    ) {
+      event.preventDefault();
+      last.focus();
+    } else if (
+      !event.shiftKey &&
+      (active === last || !controls.includes(active as HTMLElement))
+    ) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function addMessage(role: ChatMessage["role"], content: string) {
+    const id = `message-${++messageSequence.current}`;
+    setMessages((current) => [...current, { id, role, content }]);
+  }
+
   function addAssistantMessage(content: string) {
-    setMessages((current) => [
-      ...current,
-      {
-        id: `assistant-${Date.now()}`,
-        role: "assistant",
-        content,
-      },
-    ]);
+    addMessage("assistant", content);
   }
 
   async function handleSubmit(message: string) {
+    if (submitting.current) return;
+    submitting.current = true;
+    availabilityRequest.current?.abort();
+    setDirectTreatment(null);
+    setDirectDate("");
     setPending(true);
-    setMessages((current) => [
-      ...current,
-      { id: `user-${Date.now()}`, role: "user", content: message },
-    ]);
+    addMessage("user", message);
 
     try {
       const response = await fetch("/api/receptionist", {
@@ -273,9 +390,11 @@ export function ReceptionistExperience() {
       });
       const payload = (await response.json()) as { action: ReceptionAction };
 
+      if (!response.ok) throw new Error("Chat request failed");
       addAssistantMessage(payload.action.message);
       setSelectedSlot(null);
-      setManagedAppointment(null);
+      setAppointmentSelection(null);
+      setChange(null);
       setManageOperation(
         payload.action.type === "request_manage_booking"
           ? payload.action.operation
@@ -307,70 +426,83 @@ export function ReceptionistExperience() {
         "Uy, ahora mismo se me ha atascado la conexión. Prueba otra vez en un momento y te ayudo con la cita.",
       );
     } finally {
+      submitting.current = false;
       setPending(false);
     }
   }
 
-  async function handleSelectSlot(slot: AppointmentSlot) {
-    if (managedAppointment) {
-      setManagePending(true);
-
-      try {
-        const response = await fetch("/api/appointments", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "patient_move",
-            appointmentId: managedAppointment.appointment.id,
-            ...managedAppointment.contact,
-            slot,
-          }),
-        });
-
-        if (!response.ok) {
-          throw new Error("Unable to move appointment");
-        }
-
-        const payload = (await response.json()) as {
-          appointment: Appointment;
-        };
-
-        setManagedAppointment(null);
-        setProposedSlots([]);
-        setPendingRequestedDate(null);
-        setPendingTreatmentId(null);
-        setCompletedBooking(true);
-        addAssistantMessage(
-          `Hecho, te he cambiado la cita al ${payload.appointment.date} a las ${payload.appointment.time}. Te llega la actualización por email.`,
-        );
-      } catch {
-        addAssistantMessage(
-          "No he podido cambiarla ahora mismo. Revisa los datos o llámanos y lo vemos contigo.",
-        );
-      } finally {
-        setManagePending(false);
-      }
-
-      return;
+  function handleSelectSlot(slot: AppointmentSlot) {
+    if (change) {
+      setChange({ ...change, slot });
+    } else {
+      setPendingAppointmentTriage(false);
+      setPendingTreatmentId(slot.treatmentId);
+      setBookingResult(null);
+      setCompletedBooking(false);
+      setSelectedSlot(slot);
     }
-
-    setPendingAppointmentTriage(false);
-    setPendingRequestedDate(null);
-    setPendingTreatmentId(slot.treatmentId);
-    setCompletedBooking(false);
-    setSelectedSlot(slot);
     setProposedSlots([]);
-    addAssistantMessage(
-      `Genial, te apunto ese hueco: ${slot.date} a las ${slot.time}. Pásame tu nombre, email y teléfono y lo dejamos preparado.`,
-    );
+  }
+
+  async function loadAvailability(treatmentId: string, date = "") {
+    availabilityRequest.current?.abort();
+    const controller = new AbortController();
+    availabilityRequest.current = controller;
+    setPending(true);
+    setSelectedSlot(null);
+    setProposedSlots([]);
+    const query = new URLSearchParams({ treatmentId });
+    if (date) query.set("date", date);
+
+    try {
+      const response = await fetch(`/api/availability?${query}`, {
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("Availability request failed");
+      const data = (await response.json()) as {
+        slots: AppointmentSlot[];
+        dates: string[];
+      };
+      if (controller.signal.aborted) return;
+      setProposedSlots(data.slots);
+      setDirectDates(data.dates);
+      addAssistantMessage(
+        data.slots.length
+          ? "Elige un hueco para enviar tu solicitud."
+          : "No hay huecos para esa fecha. Puedes probar otro día.",
+      );
+    } catch {
+      if (!controller.signal.aborted) {
+        addAssistantMessage(
+          "No se pudieron cargar los huecos. Prueba de nuevo.",
+        );
+      }
+    } finally {
+      if (availabilityRequest.current === controller) {
+        availabilityRequest.current = null;
+        setPending(false);
+      }
+    }
+  }
+
+  function openDirectBooking(treatmentId: string, trigger: HTMLElement) {
+    setDirectTreatment(treatmentId);
+    setDirectDate("");
+    setPendingTreatmentId(treatmentId);
+    setPendingRequestedDate(null);
+    setManageOperation(null);
+    setAppointmentSelection(null);
+    setChange(null);
+    setBookingResult(null);
+    openChat(trigger);
+    void loadAvailability(treatmentId);
   }
 
   async function handleConfirmBooking(details: PatientDetails) {
-    if (!selectedSlot) {
-      return;
-    }
-
+    if (!selectedSlot || submitting.current) return;
+    submitting.current = true;
     setBookingPending(true);
+    setBookingDetails(details);
 
     try {
       const response = await fetch("/api/appointments", {
@@ -379,105 +511,340 @@ export function ReceptionistExperience() {
         body: JSON.stringify({
           slot: selectedSlot,
           ...details,
+          ...(directTreatment ? { source: "direct" } : {}),
         }),
       });
-
-      const payload = await response.json();
-
-      if (!response.ok) {
-        throw new Error(payload.error || "Error al dejar apuntada la cita");
+      if (response.status === 409) {
+        const payload = (await response.json()) as {
+          slots?: AppointmentSlot[];
+        };
+        setSelectedSlot(null);
+        if (!payload.slots) {
+          addAssistantMessage(
+            "La agenda ha cambiado. Estoy actualizando los horarios.",
+          );
+          await loadAvailability(selectedSlot.treatmentId, directDate);
+          return;
+        }
+        setProposedSlots(payload.slots);
+        addAssistantMessage(
+          payload.slots.length
+            ? "Ese hueco acaba de ocuparse. Elige otra opción o pide una fecha diferente."
+            : "Ese hueco acaba de ocuparse. Prueba con otra fecha.",
+        );
+        return;
       }
+      if (response.status === 429) {
+        addAssistantMessage(
+          "Hay demasiadas solicitudes. Espera un minuto antes de volver a intentarlo.",
+        );
+        return;
+      }
+      if (!response.ok) throw new Error("Booking request failed");
+      const payload = (await response.json()) as {
+        appointment: AppointmentSummary;
+        demo: boolean;
+      };
 
       setSelectedSlot(null);
       setProposedSlots([]);
       setPendingAppointmentTriage(false);
       setPendingRequestedDate(null);
       setPendingTreatmentId(null);
+      setDirectTreatment(null);
+      setBookingDetails(null);
+      setBookingResult(payload);
       setCompletedBooking(true);
+    } catch {
       addAssistantMessage(
-        `Listo, ${details.patientName}. Te dejo apuntado para el ${payload.appointment.date} a las ${payload.appointment.time}. Recibirás la confirmación por email.`,
+        demo
+          ? "No hemos podido comprobar el resultado. Revisa la recepción de prueba antes de volver a solicitar ese hueco."
+          : "No hemos podido comprobar el resultado. Consulta con recepción antes de volver a solicitar ese hueco.",
       );
-    } catch (err) {
-      console.error("Booking verification failed:", err);
-
-      const message = err instanceof Error ? err.message : "";
-      let errMsg =
-        "Ay, no he podido dejarlo apuntado ahora mismo. Prueba otra vez en unos segundos, porfa.";
-      if (message && message.includes("Too many requests")) {
-        errMsg =
-          "Has realizado demasiadas solicitudes seguidas. Espera un minutito y vuelve a intentarlo, porfa.";
-      } else if (message && message !== "Error al dejar apuntada la cita") {
-        errMsg = `Uy, ha ocurrido un problema al guardar la cita: "${message}". Revisa la configuración de Supabase en producción.`;
-      }
-
-      addAssistantMessage(errMsg);
     } finally {
+      submitting.current = false;
       setBookingPending(false);
     }
   }
 
   async function handleVerifyManagedAppointment(details: PatientVerification) {
-    if (!manageOperation) {
-      return;
-    }
-
+    if (!manageOperation || submitting.current) return;
+    submitting.current = true;
     setManagePending(true);
 
     try {
-      const response = await fetch("/api/appointments", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action:
-            manageOperation === "cancel" ? "patient_cancel" : "patient_lookup",
-          operation: manageOperation,
-          requestedDate: pendingRequestedDate,
-          ...details,
-        }),
+      const response = await patchAppointment({
+        action: "patient_lookup",
+        ...details,
       });
-
-      if (!response.ok) {
-        throw new Error("Appointment not found");
-      }
-
+      if (!response.ok) throw new Error("Lookup failed");
       const payload = (await response.json()) as {
-        appointment: Appointment;
-        slots?: AppointmentSlot[];
+        appointments: AppointmentSummary[];
       };
-
-      if (manageOperation === "cancel") {
-        setManageOperation(null);
-        setManagedAppointment(null);
-        setProposedSlots([]);
-        setPendingTreatmentId(null);
-        setCompletedBooking(true);
+      if (!payload.appointments.length) {
         addAssistantMessage(
-          `Listo, ${payload.appointment.patientName}. Tu cita queda anulada y te llega el aviso por email.`,
+          "No encuentro citas futuras con ese correo y teléfono.",
         );
         return;
       }
-
-      setManageOperation(null);
-      setManagedAppointment({
-        appointment: payload.appointment,
+      setAppointmentSelection({
+        appointments: payload.appointments,
         contact: details,
+        operation: manageOperation,
       });
-      setProposedSlots(payload.slots ?? []);
-      setPendingTreatmentId(payload.appointment.treatmentId);
-      setSelectedSlot(null);
-      addAssistantMessage(
-        payload.slots?.length
-          ? "Perfecto, he encontrado tu cita. Elige el nuevo hueco que prefieras."
-          : "He encontrado tu cita, pero ahora mismo no veo huecos libres para ese cambio. Llámanos y lo miramos contigo.",
-      );
+      setManageOperation(null);
     } catch {
       addAssistantMessage(
-        "No encuentro una cita activa con ese email y teléfono. Revisa los datos o llámanos y te ayudamos.",
+        "No he podido consultar tus citas. Comprueba los datos o vuelve a intentarlo en un momento.",
       );
     } finally {
+      submitting.current = false;
       setManagePending(false);
     }
   }
+
+  async function handleAppointmentChoice(appointment: AppointmentSummary) {
+    if (!appointmentSelection || submitting.current) return;
+    if (appointmentSelection.operation === "cancel") {
+      setChange({ appointment });
+      return;
+    }
+
+    submitting.current = true;
+    setManagePending(true);
+    try {
+      const response = await patchAppointment({
+        action: "patient_slots",
+        appointmentId: appointment.id,
+        requestedDate: pendingRequestedDate,
+        ...appointmentSelection.contact,
+      });
+      if (!response.ok) throw new Error("Availability request failed");
+      const payload = (await response.json()) as { slots: AppointmentSlot[] };
+      if (!payload.slots.length) {
+        addAssistantMessage(
+          "No quedan huecos para ese cambio. Tu cita actual sigue reservada.",
+        );
+        return;
+      }
+      setChange({ appointment });
+      setProposedSlots(payload.slots);
+    } catch {
+      addAssistantMessage(
+        "No se pudieron consultar otros horarios. Tu cita actual sigue reservada.",
+      );
+    } finally {
+      submitting.current = false;
+      setManagePending(false);
+    }
+  }
+
+  async function confirmAppointmentChange() {
+    if (!appointmentSelection || !change || submitting.current) return;
+    submitting.current = true;
+    setManagePending(true);
+    const { slot, appointment } = change;
+    try {
+      const response = await patchAppointment({
+        action: slot ? "patient_move" : "patient_cancel",
+        appointmentId: appointment.id,
+        ...appointmentSelection.contact,
+        ...(slot ? { slot } : {}),
+      });
+      if (response.status === 409 || response.status === 404) {
+        const payload = (await response.json()) as {
+          slots?: AppointmentSlot[];
+        };
+        if (slot && payload.slots?.length) {
+          setChange({ appointment });
+          setProposedSlots(payload.slots);
+          addAssistantMessage("Ese horario se ha ocupado. Elige otro hueco.");
+          return;
+        }
+        const updated = await patchAppointment({
+          action: "patient_lookup",
+          ...appointmentSelection.contact,
+        });
+        if (!updated.ok) throw new Error("Appointment refresh failed");
+        const { appointments } = (await updated.json()) as {
+          appointments: AppointmentSummary[];
+        };
+        setChange(null);
+        setProposedSlots([]);
+        setAppointmentSelection(
+          appointments.length
+            ? { ...appointmentSelection, appointments }
+            : null,
+        );
+        addAssistantMessage(
+          appointments.length
+            ? "La agenda ha cambiado. Revisa el listado actualizado antes de confirmar."
+            : "Ahora no hay citas futuras con esos datos.",
+        );
+        return;
+      }
+      if (!response.ok) throw new Error("Appointment change failed");
+      const payload = (await response.json()) as {
+        appointment: AppointmentSummary;
+        notification: "sent" | "simulated" | "failed";
+      };
+      setChange(null);
+      setProposedSlots([]);
+      setAppointmentSelection(null);
+      setCompletedBooking(true);
+      const notification = {
+        sent: "Hemos enviado el aviso por correo.",
+        simulated: "El aviso de esta demo es simulado.",
+        failed: "No se pudo enviar el aviso por correo.",
+      }[payload.notification];
+      addAssistantMessage(
+        `${slot ? "Cita cambiada" : "Cita cancelada"} · ${appointmentLabel(payload.appointment)}. ${notification ?? ""}`,
+      );
+    } catch {
+      addAssistantMessage(
+        "No hemos podido comprobar el cambio. Revisa el estado de la cita antes de repetirlo.",
+      );
+    } finally {
+      submitting.current = false;
+      setManagePending(false);
+    }
+  }
+
+  const directService = treatments.find(({ id }) => id === directTreatment);
+  const canConfirmChange =
+    change && (change.slot || appointmentSelection?.operation === "cancel");
+  const actions = (
+    <>
+      {directService ? (
+        <form
+          className="border-border bg-card grid gap-2 rounded-md border p-3 text-sm"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void loadAvailability(directService.id, directDate);
+          }}
+        >
+          <p className="font-medium">{directService.name}</p>
+          <p>
+            {directService.durationMinutes} min · {directService.price} €
+          </p>
+          <label className="grid gap-1">
+            Fecha
+            <select
+              className="border-border bg-background rounded-md border p-2"
+              value={directDate}
+              onChange={(event) => setDirectDate(event.currentTarget.value)}
+              disabled={pending || bookingPending}
+            >
+              <option value="">Primeros huecos disponibles</option>
+              {directDates.map((date) => (
+                <option key={date} value={date}>
+                  {formatAppointmentDate(date)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="submit"
+            className="text-foreground justify-self-start underline"
+            disabled={pending || bookingPending}
+          >
+            Consultar huecos
+          </button>
+        </form>
+      ) : null}
+      {appointmentSelection && !change ? (
+        <fieldset
+          className="border-border bg-card grid gap-2 rounded-md border p-3 text-sm"
+          disabled={managePending}
+        >
+          <legend className="font-medium">
+            Elige la cita que quieres gestionar
+          </legend>
+          {appointmentSelection.appointments.map((appointment) => (
+            <button
+              type="button"
+              className="border-border rounded-md border p-2 text-left"
+              key={appointment.id}
+              onClick={() => handleAppointmentChoice(appointment)}
+            >
+              {appointmentLabel(appointment)}
+            </button>
+          ))}
+        </fieldset>
+      ) : null}
+      {change ? (
+        <section
+          className="border-border bg-card grid gap-2 rounded-md border p-3 text-sm"
+          aria-label="Resumen del cambio"
+        >
+          <p>
+            <strong>Cita actual</strong> ·{" "}
+            {appointmentLabel(change.appointment)}
+          </p>
+          {change.slot ? (
+            <p>
+              <strong>Nuevo horario</strong> · {appointmentLabel(change.slot)}
+            </p>
+          ) : null}
+          {canConfirmChange ? (
+            <button
+              type="button"
+              className="bg-primary text-primary-foreground rounded-md px-3 py-2"
+              onClick={confirmAppointmentChange}
+              disabled={managePending}
+            >
+              {change.slot
+                ? "Confirmar cambio de horario"
+                : "Confirmar cancelación de la cita"}
+            </button>
+          ) : (
+            <p>Selecciona un nuevo horario.</p>
+          )}
+          <button
+            type="button"
+            className="justify-self-start underline"
+            onClick={() => {
+              setChange(null);
+              setProposedSlots([]);
+            }}
+            disabled={managePending}
+          >
+            Volver a mis citas
+          </button>
+        </section>
+      ) : null}
+      {bookingResult ? (
+        <section
+          className="border-border bg-card grid gap-2 rounded-md border p-3 text-sm"
+          aria-label="Resultado de la solicitud"
+        >
+          <p role="status" className="font-semibold">
+            Solicitud recibida · Pendiente de confirmación
+          </p>
+          <p>{appointmentLabel(bookingResult.appointment)}</p>
+          {bookingResult.demo ? (
+            <>
+              <p>
+                Confirma la solicitud desde recepción para ver el correo de
+                ejemplo.
+              </p>
+              <Link
+                className="text-foreground underline"
+                href={`/medico?demo=1&appointment=${encodeURIComponent(bookingResult.appointment.id)}`}
+              >
+                Ver esta solicitud en recepción
+              </Link>
+            </>
+          ) : (
+            <p>
+              Recepción revisará tu solicitud y te avisará cuando esté
+              confirmada.
+            </p>
+          )}
+        </section>
+      ) : null}
+    </>
+  );
 
   const chatModalStyle =
     chatViewport.height > 0
@@ -526,9 +893,14 @@ export function ReceptionistExperience() {
                 {item.label}
               </a>
             ))}
-            <Link href="/medico" className="hover:text-cream transition-colors">
-              Área clínica
-            </Link>
+            {demo ? (
+              <Link
+                href="/medico?demo=1"
+                className="hover:text-cream transition-colors"
+              >
+                Recepción de prueba
+              </Link>
+            ) : null}
             <a
               href="#chat"
               className="bg-cream text-charcoal hover:bg-sage hover:text-sage-foreground rounded-md px-3.5 py-2 text-xs font-medium transition-colors"
@@ -539,6 +911,7 @@ export function ReceptionistExperience() {
           <button
             type="button"
             className="border-cream/15 bg-cream/10 text-cream hover:bg-cream/15 inline-flex h-10 w-10 items-center justify-center rounded-md border transition-colors md:hidden"
+            id="mobile-menu-toggle"
             aria-label={isMobileMenuOpen ? "Cerrar menú" : "Abrir menú"}
             aria-expanded={isMobileMenuOpen}
             onClick={() => setIsMobileMenuOpen((current) => !current)}
@@ -561,19 +934,23 @@ export function ReceptionistExperience() {
                   {item.label}
                 </a>
               ))}
-              <Link
-                href="/medico"
-                className="hover:bg-cream/10 block rounded-lg px-4 py-3 transition-colors"
-                onClick={() => setIsMobileMenuOpen(false)}
-              >
-                Área clínica
-              </Link>
+              {demo ? (
+                <Link
+                  href="/medico?demo=1"
+                  className="hover:bg-cream/10 block rounded-lg px-4 py-3 transition-colors"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                >
+                  Recepción de prueba
+                </Link>
+              ) : null}
               <button
                 type="button"
                 className="bg-cream text-charcoal mt-2 flex w-full items-center justify-between rounded-lg px-4 py-3 text-left font-medium"
                 onClick={() => {
+                  openChat(
+                    document.getElementById("mobile-menu-toggle") ?? undefined,
+                  );
                   setIsMobileMenuOpen(false);
-                  setIsChatModalOpen(true);
                 }}
               >
                 Reservar cita
@@ -587,7 +964,9 @@ export function ReceptionistExperience() {
           <div className="hero-copy text-cream lg:col-span-6">
             <div className="hero-kicker text-cream/70 mb-3 inline-flex items-center gap-2 text-[10px] tracking-[0.18em] uppercase sm:mb-6 sm:text-xs">
               <span className="animate-pulse-dot bg-sage h-1.5 w-1.5 rounded-full" />
-              Fisioterapia en Madrid · cita online
+              {demo
+                ? "Clínica ficticia · Prueba con datos de ejemplo"
+                : "Fisioterapia en Madrid · Cita online"}
             </div>
             <h1 className="hero-title font-display text-cream text-[2.42rem] leading-[0.98] sm:text-5xl lg:text-6xl">
               Fisioterapia para
@@ -602,12 +981,14 @@ export function ReceptionistExperience() {
               recepción, sin llamadas ni formularios largos.
             </p>
             <div className="hero-actions mt-5 flex flex-wrap gap-2.5 sm:mt-8 sm:gap-3">
-              <a
-                href="#chat"
+              <button
+                type="button"
+                onClick={(event) => openChat(event.currentTarget)}
                 className="magic-button bg-cream text-charcoal hover:bg-cream/90 inline-flex items-center gap-2 rounded-md px-4 py-2.5 text-xs font-medium transition-colors sm:px-5 sm:py-3 sm:text-sm"
               >
-                Reservar cita <ArrowRight className="h-4 w-4" />
-              </a>
+                {demo ? "Probar como paciente" : "Solicitar cita"}{" "}
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
               <a
                 href="#treatments"
                 className="magic-button border-cream/30 text-cream hover:bg-cream/10 inline-flex items-center gap-2 rounded-md border px-4 py-2.5 text-xs font-medium transition-colors sm:px-5 sm:py-3 sm:text-sm"
@@ -624,7 +1005,7 @@ export function ReceptionistExperience() {
             <button
               type="button"
               className="mobile-chat-launcher glass shadow-elegant border-border/60 w-full rounded-xl border p-3 text-left sm:hidden"
-              onClick={() => setIsChatModalOpen(true)}
+              onClick={(event) => openChat(event.currentTarget)}
             >
               <span className="flex items-center gap-3">
                 <span className="bg-sage text-sage-foreground flex h-10 w-10 shrink-0 items-center justify-center rounded-full">
@@ -646,38 +1027,38 @@ export function ReceptionistExperience() {
                 Escribe lo que necesitas y te enseño huecos.
               </span>
             </button>
-            <ChatPanel
-              className="hidden sm:block"
-              inputId="receptionist-message-inline"
-              messages={messages}
-              pending={pending}
-              proposedSlots={proposedSlots}
-              selectedSlot={selectedSlot}
-              manageOperation={manageOperation}
-              managePending={managePending}
-              bookingPending={bookingPending}
-              onInputFocus={() => setIsChatModalOpen(true)}
-              onSubmit={handleSubmit}
-              onSelectSlot={handleSelectSlot}
-              onConfirmBooking={handleConfirmBooking}
-              onVerifyManagedAppointment={handleVerifyManagedAppointment}
-            />
+            <div className="glass shadow-elegant border-border/60 hidden w-full max-w-md rounded-xl border p-5 sm:block">
+              <p className="text-sm font-semibold">Recepción online</p>
+              <p className="text-muted-foreground mt-2 text-sm">
+                {assistantGreeting.content}
+              </p>
+              <button
+                type="button"
+                className="bg-primary text-primary-foreground mt-4 rounded-md px-4 py-2.5 text-sm"
+                onClick={(event) => openChat(event.currentTarget)}
+              >
+                Habla con Virgi
+              </button>
+            </div>
           </div>
         </div>
       </section>
 
       {isChatModalOpen ? (
-        <div
-          className="modal-backdrop bg-charcoal/70 fixed inset-x-0 top-0 z-50 flex h-[var(--chat-viewport-height,100dvh)] translate-y-[var(--chat-viewport-top,0px)] items-end justify-center px-2 py-2 backdrop-blur-sm sm:items-center sm:px-4 sm:py-6"
+        <dialog
+          ref={dialogRef}
+          className="modal-backdrop bg-charcoal/70 fixed inset-x-0 top-0 z-50 m-0 flex h-[var(--chat-viewport-height,100dvh)] max-h-none w-screen max-w-none translate-y-[var(--chat-viewport-top,0px)] items-end justify-center px-2 py-2 backdrop-blur-sm sm:items-center sm:px-4 sm:py-6"
           style={chatModalStyle}
-          role="dialog"
           aria-modal="true"
           aria-label="Chat de recepción"
+          onCancel={(event) => {
+            event.preventDefault();
+            closeChat();
+          }}
+          onKeyDown={handleDialogKey}
         >
           <ChatPanel
-            mode="modal"
             className={chatViewport.keyboardOpen ? "chat-panel-keyboard" : ""}
-            inputId="receptionist-message-modal"
             messages={messages}
             pending={pending}
             proposedSlots={proposedSlots}
@@ -685,26 +1066,32 @@ export function ReceptionistExperience() {
             manageOperation={manageOperation}
             managePending={managePending}
             bookingPending={bookingPending}
-            onClose={() => setIsChatModalOpen(false)}
+            bookingDetails={bookingDetails}
+            draft={draft}
+            onDraftChange={setDraft}
+            actions={actions}
+            checkingAvailability={Boolean(directService)}
+            demo={demo}
+            onClose={closeChat}
             onSubmit={handleSubmit}
             onSelectSlot={handleSelectSlot}
             onConfirmBooking={handleConfirmBooking}
             onVerifyManagedAppointment={handleVerifyManagedAppointment}
           />
-        </div>
+        </dialog>
       ) : null}
 
       <AboutSectionBalanced />
       <ClinicGallerySection />
-      <HowItWorks />
-      <TreatmentsSection />
+      <HowItWorks demo={demo} />
+      <TreatmentsSection onBook={openDirectBooking} />
       <TeamSection />
-      <BookingSection />
+      <BookingSection demo={demo} />
       <FirstVisitSection />
       <ContactSection />
       <FAQSection />
       <FinalCTA />
-      <Footer />
+      <Footer demo={demo} />
     </div>
   );
 }
@@ -906,7 +1293,7 @@ function ClinicGallerySection() {
   );
 }
 
-function HowItWorks() {
+function HowItWorks({ demo }: { demo: boolean }) {
   const steps = [
     {
       icon: Ear,
@@ -921,12 +1308,16 @@ function HowItWorks() {
     {
       icon: CheckCircle2,
       title: "Reservamos",
-      text: "Cuando eliges una hora, la cita queda bloqueada para ti.",
+      text: demo
+        ? "Envía una solicitud con datos de ejemplo para que recepción la revise."
+        : "Envía tu solicitud para que recepción la revise.",
     },
     {
       icon: Mail,
       title: "Te avisamos",
-      text: "Recibes la confirmación por email con los datos de la visita.",
+      text: demo
+        ? "La recepción de prueba muestra el correo de confirmación."
+        : "Recepción te avisa por correo cuando confirme la cita.",
     },
   ];
 
@@ -944,8 +1335,8 @@ function HowItWorks() {
             Reserva sin esperar al teléfono
           </h2>
           <p className="text-muted-foreground mt-4 text-lg">
-            Una conversación breve para encontrar el mejor momento y dejar tu
-            cita cerrada.
+            Una conversación breve para encontrar el mejor momento y solicitar
+            tu cita.
           </p>
         </header>
 
@@ -981,7 +1372,11 @@ function HowItWorks() {
   );
 }
 
-function TreatmentsSection() {
+function TreatmentsSection({
+  onBook,
+}: {
+  onBook: (treatmentId: string, trigger: HTMLElement) => void;
+}) {
   return (
     <section
       id="treatments"
@@ -1029,6 +1424,16 @@ function TreatmentsSection() {
                 <p className="text-muted-foreground text-sm leading-relaxed">
                   {treatment.description}
                 </p>
+                <button
+                  type="button"
+                  className="border-border hover:bg-secondary mt-5 min-h-11 rounded-md border px-4 text-sm font-medium"
+                  aria-label={`Ver huecos de ${treatment.name}`}
+                  onClick={(event: MouseEvent<HTMLButtonElement>) =>
+                    onBook(treatment.id, event.currentTarget)
+                  }
+                >
+                  Ver huecos <span aria-hidden="true">→</span>
+                </button>
               </div>
             </article>
           ))}
@@ -1090,7 +1495,7 @@ function TeamSection() {
   );
 }
 
-function BookingSection() {
+function BookingSection({ demo }: { demo: boolean }) {
   return (
     <section className="premium-section px-6 py-24 lg:px-12 lg:py-32">
       <div className="reveal-split mx-auto grid max-w-7xl items-center gap-12 lg:grid-cols-12">
@@ -1113,9 +1518,13 @@ function BookingSection() {
         >
           <ul className="stagger-list space-y-4 text-sm">
             {[
-              "Disponibilidad real de profesionales",
-              "Datos de pacientes visibles solo en el área clínica",
-              "Confirmaciones y cambios enviados por email",
+              "Disponibilidad de profesionales",
+              demo
+                ? "Cada visitante tiene su propia agenda de prueba"
+                : "Solicitudes pendientes de revisión",
+              demo
+                ? "Previsualización de correos de confirmación y cambios"
+                : "Confirmaciones y cambios por correo",
             ].map((feature) => (
               <li key={feature} className="flex items-center gap-3">
                 <CheckCircle2
@@ -1297,7 +1706,7 @@ function FinalCTA() {
   );
 }
 
-function Footer() {
+function Footer({ demo }: { demo: boolean }) {
   function openCookieSettings() {
     window.dispatchEvent(new Event("fisionova-open-cookie-settings"));
   }
@@ -1306,14 +1715,14 @@ function Footer() {
     <footer className="bg-charcoal border-cream/10 text-cream/60 border-t px-6 py-8 lg:px-12">
       <div className="mx-auto flex max-w-7xl flex-col gap-5 text-sm md:flex-row md:items-center md:justify-between">
         <div className="space-y-2">
-          <p>FisioNova Clínica · Demo portfolio</p>
+          <p>FisioNova Clínica{demo ? " · Demo portfolio" : ""}</p>
           <div className="text-cream/45 flex flex-wrap items-center gap-3 text-xs">
             <a
-              href="https://github.com/moisesvalero"
+              href="https://github.com/moisesvalero/fisionova"
               target="_blank"
               rel="noreferrer"
               className="hover:text-cream inline-flex items-center gap-1.5 transition-colors"
-              aria-label="GitHub de Moisés Valero"
+              aria-label="Repositorio de FisioNova en GitHub"
             >
               <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
               GitHub
@@ -1350,9 +1759,14 @@ function Footer() {
           >
             Configurar cookies
           </button>
-          <Link href="/medico" className="hover:text-cream transition-colors">
-            Área clínica
-          </Link>
+          {demo ? (
+            <Link
+              href="/medico?demo=1"
+              className="hover:text-cream transition-colors"
+            >
+              Recepción de prueba
+            </Link>
+          ) : null}
         </div>
       </div>
     </footer>

@@ -8,6 +8,7 @@ import {
   updateAppointment,
   updateAppointmentStatus,
 } from "./agenda";
+import { demoContext } from "./demo-context";
 import type { Appointment } from "./types";
 
 type BookingInput = Omit<Appointment, "id" | "status">;
@@ -18,12 +19,20 @@ const globalForAppointments = globalThis as typeof globalThis & {
 };
 
 function getAppointmentsRef() {
+  const scoped = demoContext.getStore();
+  if (scoped) return scoped.appointments;
+
   globalForAppointments.__fisionovaDemoAppointments ??= resetAgenda();
 
   return globalForAppointments.__fisionovaDemoAppointments;
 }
 
 function setAppointments(nextAppointments: Appointment[]) {
+  const scoped = demoContext.getStore();
+  if (scoped) {
+    scoped.appointments = nextAppointments;
+    return;
+  }
   globalForAppointments.__fisionovaDemoAppointments = nextAppointments;
 }
 

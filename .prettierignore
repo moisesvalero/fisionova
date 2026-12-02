@@ -6,3 +6,7 @@ build
 package-lock.json
 .agents
 public/.well-known/security.txt
+
+pnpm-lock.yaml
+playwright-report
+test-results

@@ -1,10 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { seedAppointments } from "./demo-data";
 import { buildAppointmentEmail } from "./email";
 import { getFallbackReceptionAction } from "./fallback";
 
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-01T07:00:00Z"));
+});
+afterEach(() => vi.useRealTimers());
+
 describe("fallback receptionist", () => {
+  it("offers alternatives when a patient requests a date outside of opening days", () => {
+    const action = getFallbackReceptionAction(
+      "Quiero cita de fisioterapia deportiva el sábado",
+      [],
+    );
+    expect(action.type).toBe("propose_slots");
+    if (action.type !== "propose_slots") return;
+    expect(action.message).toContain("No quedan huecos para el sábado");
+    expect(action.slots.length).toBeGreaterThan(0);
+    expect(action.slots.every((slot) => slot.date !== "2026-06-06")).toBe(true);
+  });
+
   it("answers treatment prices", () => {
     const action = getFallbackReceptionAction(
       "cuanto cuesta la fisioterapia deportiva?",

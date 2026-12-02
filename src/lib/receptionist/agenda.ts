@@ -1,9 +1,9 @@
+import { seedAppointments, therapists } from "./demo-data";
 import {
-  availableTimes,
-  demoDates,
-  seedAppointments,
-  therapists,
-} from "./demo-data";
+  formatRequestedDate,
+  getBookingDates,
+  getBookableTimes,
+} from "./calendar";
 import type { Appointment, AppointmentSlot } from "./types";
 
 type BookingInput = Omit<Appointment, "id" | "status">;
@@ -21,9 +21,11 @@ export function isBlockingAppointment(appointment: Appointment) {
   return blockingStatuses.includes(appointment.status);
 }
 
-export function resetAgenda(): Appointment[] {
+export function resetAgenda(now = new Date()): Appointment[] {
+  const dates = getBookingDates(now);
   return seedAppointments.map((appointment, index) => ({
     ...appointment,
+    date: dates[Number(appointment.date.slice(-2)) - 1]!,
     source:
       appointment.source ??
       (appointment.status === "blocked"
@@ -49,23 +51,53 @@ export function isSlotAvailable(
 
 export function findAvailableSlots(
   appointments: Appointment[],
-  filters: { date?: string; treatmentId?: string } = {},
+  filters: { date?: string; treatmentId?: string; now?: Date } = {},
 ): AppointmentSlot[] {
-  return demoDates
+  const now = filters.now ?? new Date();
+  const treatmentId = filters.treatmentId ?? "general";
+  return getBookingDates(now)
     .filter((date) => !filters.date || date === filters.date)
     .flatMap((date) =>
-      therapists.flatMap((therapist) =>
-        availableTimes.map((time) => ({
+      getBookableTimes(date, treatmentId, now).flatMap((time) =>
+        therapists.map((therapist) => ({
           id: `${date}-${time}-${therapist.id}`,
           date,
           time,
           therapistId: therapist.id,
-          treatmentId: filters.treatmentId ?? "general",
+          treatmentId,
         })),
       ),
     )
     .filter((slot) => isSlotAvailable(appointments, slot))
     .slice(0, 6);
+}
+
+export function proposeAppointmentSlots(
+  appointments: Appointment[],
+  treatmentId: string,
+  requestedDate: string | null,
+  now = new Date(),
+) {
+  const slots = findAvailableSlots(appointments, {
+    treatmentId,
+    date: requestedDate ?? undefined,
+    now,
+  });
+  if (slots.length > 0) return { slots, alternativeMessage: null };
+
+  const alternativeSlots = requestedDate
+    ? findAvailableSlots(appointments, { treatmentId, now })
+    : [];
+  const requestedLabel = formatRequestedDate(requestedDate);
+  const unavailable = requestedLabel
+    ? `No quedan huecos para el ${requestedLabel}.`
+    : "No quedan huecos en la agenda de estos días.";
+  return {
+    slots: alternativeSlots,
+    alternativeMessage: alternativeSlots.length
+      ? `${unavailable} Estas son las próximas opciones disponibles.`
+      : unavailable,
+  };
 }
 
 export function bookAppointment(

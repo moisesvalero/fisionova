@@ -1,6 +1,13 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowLeft,
   BadgeCheck,
@@ -31,10 +38,13 @@ import { isBlockingAppointment } from "@/lib/receptionist/agenda";
 import { cn } from "@/lib/utils";
 import {
   availableTimes,
-  demoDates,
   therapists,
   treatments,
 } from "@/lib/receptionist/demo-data";
+import {
+  getBookingDates,
+  isFutureAppointment,
+} from "@/lib/receptionist/calendar";
 import type {
   Appointment,
   AppointmentStatus,
@@ -50,12 +60,21 @@ type AppointmentsPayload = {
 type EmailPayload = {
   status: EmailLogItem["status"];
   recipient?: string;
+  id?: string;
+  createdAt?: string;
   email?: {
     subject: string;
     body: string;
+    html?: string;
   };
   error?: string;
 };
+
+type AgendaEmail = EmailLogItem & { appointmentId: string; html?: string };
+
+function agendaHeaders(demo: boolean, pin: string): Record<string, string> {
+  return demo ? { "x-demo-reception": "1" } : { "x-doctor-pin": pin };
+}
 
 type StatusFilter = AppointmentStatus | "all" | "waitlist";
 type TherapistFilter = "all" | string;
@@ -345,6 +364,61 @@ function isAfterSlot(appointment: Appointment, slot: FreedSlot) {
   );
 }
 
+function useAgendaDialog(onClose: () => void) {
+  const panel = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+
+  useEffect(() => {
+    close.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const dialog = panel.current;
+    if (!dialog) return;
+    const previousFocus = document.activeElement;
+    dialog.querySelector<HTMLElement>("button")?.focus();
+
+    function handleKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close.current();
+        return;
+      }
+      if (event.key !== "Tab" || !dialog) return;
+
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), [tabindex="0"]',
+        ),
+      ).filter((element) => element.getClientRects().length > 0);
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      const active = document.activeElement;
+
+      if (event.shiftKey && (active === first || !dialog.contains(active))) {
+        event.preventDefault();
+        last?.focus();
+      } else if (
+        !event.shiftKey &&
+        (active === last || !dialog.contains(active))
+      ) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("keydown", handleKey);
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, []);
+
+  return panel;
+}
+
 function AppointmentDetailModal({
   appointment,
   loading,
@@ -354,6 +428,7 @@ function AppointmentDetailModal({
   onEdit,
   onSendReminder,
   onStatusChange,
+  onShowEmail,
   statusMessage,
 }: {
   appointment: Appointment;
@@ -364,13 +439,16 @@ function AppointmentDetailModal({
   onEdit: (appointment: Appointment) => void;
   onSendReminder: (appointment: Appointment) => void;
   onStatusChange: (appointment: Appointment, status: AppointmentStatus) => void;
+  onShowEmail?: () => void;
   statusMessage: string;
 }) {
   const isBlock = appointment.status === "blocked";
+  const dialog = useAgendaDialog(onClose);
 
   return (
     <div
       className="modal-backdrop bg-charcoal/70 fixed inset-0 z-50 flex items-end justify-center px-3 py-3 backdrop-blur-sm sm:items-center sm:px-4 sm:py-6"
+      ref={dialog}
       role="dialog"
       aria-modal="true"
       aria-labelledby="appointment-detail-title"
@@ -452,6 +530,13 @@ function AppointmentDetailModal({
               </p>
             ) : null}
             <div className="mt-4 flex flex-col gap-2">
+              {onShowEmail ? (
+                <Button type="button" onClick={onShowEmail}>
+                  <Mail className="size-4" aria-hidden="true" />
+                  Ver correo de ejemplo
+                </Button>
+              ) : null}
+
               {appointment.status === "pending" ? (
                 <Button
                   type="button"
@@ -624,11 +709,13 @@ function AppointmentEditModal({
                 value={date}
                 onChange={(event) => setDate(event.target.value)}
               >
-                {demoDates.map((day) => (
-                  <option key={day} value={day}>
-                    {formatAppointmentDate(day)}
-                  </option>
-                ))}
+                {Array.from(new Set([appointment.date, ...getBookingDates()]))
+                  .sort()
+                  .map((day) => (
+                    <option key={day} value={day}>
+                      {formatAppointmentDate(day)}
+                    </option>
+                  ))}
               </select>
             </label>
 
@@ -866,7 +953,7 @@ function FreeSlotModal({
                 value={date}
                 onChange={(event) => setDate(event.target.value)}
               >
-                {demoDates.map((day) => (
+                {getBookingDates().map((day) => (
                   <option key={day} value={day}>
                     {formatAppointmentDate(day)}
                   </option>
@@ -991,13 +1078,17 @@ function AppointmentCalendar({
   const [selectedMonthDate, setSelectedMonthDate] = useState<string | null>(
     null,
   );
+  const now = new Date();
+  const bookingDates = getBookingDates(now);
+  const canBookAt = (date: string, time: string) =>
+    bookingDates.includes(date) && isFutureAppointment({ date, time }, now);
   const selectedDateForView =
-    selectedDay === "all" ? demoDates[0]! : selectedDay;
+    selectedDay === "all" ? bookingDates[0]! : selectedDay;
   const days =
     view === "day"
       ? [selectedDateForView]
       : selectedDay === "all"
-        ? demoDates
+        ? bookingDates
         : [selectedDay];
   const mobileDays = selectedDay === "all" ? [selectedDateForView] : days;
   const appointmentsBySlot = useMemo(() => {
@@ -1022,7 +1113,7 @@ function AppointmentCalendar({
 
     return grouped;
   }, [appointments]);
-  const monthDays = useMemo(() => {
+  const monthDays = (() => {
     const monthStart = new Date(`${selectedDateForView}T00:00:00`);
 
     if (Number.isNaN(monthStart.getTime())) {
@@ -1050,10 +1141,10 @@ function AppointmentCalendar({
     }
 
     return cells;
-  }, [selectedDateForView]);
+  })();
   const viewOptions: Array<{ label: string; value: CalendarView }> = [
     { label: "Dia", value: "day" },
-    { label: "Semana", value: "week" },
+    { label: "Próximos días", value: "week" },
     { label: "Mes", value: "month" },
   ];
   const selectedMonthAppointments = selectedMonthDate
@@ -1064,7 +1155,7 @@ function AppointmentCalendar({
     time: string,
     slotAppointments: Appointment[],
   ) => {
-    if (selectedTherapist !== "all") {
+    if (selectedTherapist !== "all" || !canBookAt(day, time)) {
       return [];
     }
 
@@ -1088,7 +1179,7 @@ function AppointmentCalendar({
             <div className="text-muted-foreground inline-flex items-center gap-2 text-xs font-medium tracking-[0.16em] uppercase">
               <CalendarCheck2 className="size-4" aria-hidden="true" />
               <span className="lg:hidden">Agenda diaria</span>
-              <span className="hidden lg:inline">Calendario semanal</span>
+              <span className="hidden lg:inline">Calendario</span>
             </div>
             <h2 className="font-display mt-1 text-xl leading-tight lg:text-lg">
               <span className="lg:hidden">
@@ -1099,7 +1190,7 @@ function AppointmentCalendar({
                   ? formatMonthLabel(selectedDateForView)
                   : view === "day"
                     ? formatAppointmentDate(selectedDateForView)
-                    : "Agenda semanal"}
+                    : "Próximos días laborables"}
               </span>
             </h2>
           </div>
@@ -1124,7 +1215,7 @@ function AppointmentCalendar({
         </header>
 
         <div className="border-border/60 flex gap-2 overflow-x-auto border-b px-3 py-2 lg:hidden">
-          {demoDates.map((day) => {
+          {bookingDates.map((day) => {
             const dayAppointments = appointmentsByDate.get(day) ?? [];
             const isSelected = day === selectedDateForView;
 
@@ -1240,6 +1331,7 @@ function AppointmentCalendar({
                       ) : (
                         <button
                           type="button"
+                          disabled={!canBookAt(day, time)}
                           className="border-border/50 text-muted-foreground hover:border-sage/40 hover:bg-sage/10 hover:text-foreground min-h-12 w-full rounded-lg border border-dashed px-3 py-3 text-sm transition-colors"
                           onClick={() =>
                             onSelectSlot({
@@ -1252,7 +1344,7 @@ function AppointmentCalendar({
                             })
                           }
                         >
-                          Libre
+                          {canBookAt(day, time) ? "Libre" : "Fuera de horario"}
                         </button>
                       )}
                     </div>
@@ -1346,10 +1438,11 @@ function AppointmentCalendar({
             </div>
           </div>
         ) : (
-          <div className="hidden min-h-0 flex-1 overflow-y-auto lg:block">
+          <div className="hidden min-h-0 flex-1 overflow-auto lg:block">
             <div
-              className="grid min-h-full min-w-0"
+              className="grid min-h-full"
               style={{
+                minWidth: 72 + 115 * days.length,
                 gridTemplateRows: `auto repeat(${availableTimes.length}, minmax(58px, 1fr))`,
               }}
             >
@@ -1411,7 +1504,7 @@ function AppointmentCalendar({
                             (item) => item.id === appointmentId,
                           );
 
-                          if (appointment) {
+                          if (appointment && canBookAt(day, time)) {
                             onMoveToSlot(appointment, { date: day, time });
                           }
                         }}
@@ -1508,6 +1601,7 @@ function AppointmentCalendar({
                         ) : (
                           <button
                             type="button"
+                            disabled={!canBookAt(day, time)}
                             className="border-border/50 text-muted-foreground/70 hover:border-sage/40 hover:bg-sage/10 hover:text-foreground flex h-full min-h-0 w-full items-center justify-center rounded-md border border-dashed text-xs transition-colors"
                             onClick={() =>
                               onSelectSlot({
@@ -1520,7 +1614,9 @@ function AppointmentCalendar({
                               })
                             }
                           >
-                            Libre
+                            {canBookAt(day, time)
+                              ? "Libre"
+                              : "Fuera de horario"}
                           </button>
                         )}
                       </div>
@@ -1723,15 +1819,24 @@ function FreedSlotPanel({
 }
 
 function EmailLogModal({
+  demo,
   emails,
   onClose,
+  onRetry,
+  retrying,
 }: {
-  emails: EmailLogItem[];
+  demo: boolean;
+  emails: AgendaEmail[];
   onClose: () => void;
+  onRetry: (email: AgendaEmail) => void;
+  retrying: boolean;
 }) {
+  const dialog = useAgendaDialog(onClose);
+
   return (
     <div
       className="modal-backdrop bg-charcoal/70 fixed inset-0 z-50 flex items-end justify-center px-3 py-3 backdrop-blur-sm sm:items-center sm:px-4 sm:py-6"
+      ref={dialog}
       role="dialog"
       aria-modal="true"
       aria-labelledby="email-log-title"
@@ -1755,17 +1860,24 @@ function EmailLogModal({
             id="email-log-title"
             className="font-display mt-3 text-2xl leading-tight sm:text-3xl"
           >
-            Historial de emails
+            {demo ? "Correo de ejemplo" : "Historial de correos"}
           </h2>
           <p className="text-muted-foreground mt-2 text-sm">
-            Confirmaciones, cambios, cancelaciones y recordatorios enviados
-            durante esta sesion.
+            {demo
+              ? "Los mensajes de esta demo se muestran aquí como ejemplo."
+              : "Estado de los avisos generados durante esta sesión."}
           </p>
         </header>
 
         <div className="px-5 py-5 sm:px-7">
           <EmailLog
             emails={emails}
+            preview={demo}
+            onRetry={(id) => {
+              const email = emails.find((item) => item.id === id);
+              if (email) onRetry(email);
+            }}
+            retrying={retrying}
             className="border-0 bg-transparent shadow-none"
           />
         </div>
@@ -1777,29 +1889,34 @@ function EmailLogModal({
 async function sendEmail(
   type: EmailEventType,
   appointment: Appointment,
-  pin: string,
-) {
+  headers: Record<string, string>,
+): Promise<AgendaEmail> {
   const response = await fetch("/api/email", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-doctor-pin": pin },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify({ type, appointment }),
-  });
+  }).catch(() => null);
   const payload = (await response
-    .json()
+    ?.json()
     .catch(() => null)) as EmailPayload | null;
 
   return {
-    id: `${type}-${appointment.id}-${Date.now()}`,
+    id: payload?.id ?? `${type}-${appointment.id}-${Date.now()}`,
+    appointmentId: appointment.id,
     type,
     recipient: payload?.recipient ?? appointment.patientEmail,
-    subject: payload?.email?.subject ?? "Email de cita",
-    body: payload?.email?.body ?? payload?.error ?? "",
+    subject: payload?.email?.subject ?? "Correo de cita",
+    body: payload?.email?.body ?? "",
+    html: payload?.email?.html,
     status: payload?.status ?? "failed",
-    createdAt: new Date().toISOString(),
-  } satisfies EmailLogItem;
+    createdAt: payload?.createdAt ?? new Date().toISOString(),
+  };
 }
 
-export function DoctorAgenda() {
+export function DoctorAgenda({
+  demo = false,
+  targetAppointmentId,
+}: { demo?: boolean; targetAppointmentId?: string } = {}) {
   const [pin, setPin] = useState("");
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [authorized, setAuthorized] = useState(false);
@@ -1819,7 +1936,9 @@ export function DoctorAgenda() {
     useState<Appointment | null>(null);
   const [editingPreset, setEditingPreset] =
     useState<AppointmentEditPreset | null>(null);
-  const [emails, setEmails] = useState<EmailLogItem[]>([]);
+  const [emails, setEmails] = useState<AgendaEmail[]>([]);
+  const [notifyPending, setNotifyPending] = useState(false);
+  const targetOpened = useRef(false);
   const [showEmailLog, setShowEmailLog] = useState(false);
 
   useEffect(() => {
@@ -1846,14 +1965,46 @@ export function DoctorAgenda() {
   const [freedSlot, setFreedSlot] = useState<FreedSlot | null>(null);
   const [actionMessage, setActionMessage] = useState("");
 
-  function addEmailLog(email: EmailLogItem) {
-    setEmails((current) => [email, ...current].slice(0, 8));
-
-    if (email.status === "failed") {
-      setError(
-        "La cita se actualizó, pero Resend no ha enviado el email. Revisa el remitente o el dominio.",
+  async function sendNotice(
+    type: EmailEventType,
+    appointment: Appointment,
+    previousId?: string,
+  ) {
+    setNotifyPending(true);
+    try {
+      const email = await sendEmail(
+        type,
+        appointment,
+        agendaHeaders(demo, pin),
       );
+      setEmails((current) =>
+        [
+          email,
+          ...current.filter(
+            (item) => item.id !== previousId && item.id !== email.id,
+          ),
+        ].slice(0, 8),
+      );
+      if (email.status === "failed") {
+        setActionMessage(
+          "La cita se ha guardado. El aviso ha fallado y se puede reintentar desde Correos.",
+        );
+      }
+      return email.status;
+    } finally {
+      setNotifyPending(false);
     }
+  }
+
+  async function retryEmail(email: AgendaEmail) {
+    const appointment = appointments.find(
+      (item) => item.id === email.appointmentId,
+    );
+    if (!appointment) {
+      setError("Esta cita ya no está disponible en la agenda.");
+      return;
+    }
+    await sendNotice(email.type, appointment, email.id);
   }
 
   const confirmedCount = useMemo(
@@ -1947,26 +2098,68 @@ export function DoctorAgenda() {
     [appointments],
   );
 
-  async function loadAgenda(nextPin = pin) {
-    setLoading(true);
-    setError("");
+  const loadAgenda = useCallback(
+    async (nextPin: string) => {
+      setLoading(true);
+      setError("");
 
-    const response = await fetch("/api/appointments", {
-      headers: { "x-doctor-pin": nextPin },
-    });
+      try {
+        const response = await fetch("/api/appointments", {
+          headers: agendaHeaders(demo, nextPin),
+          cache: "no-store",
+        });
 
-    if (!response.ok) {
-      setAuthorized(false);
-      setError("PIN incorrecto. En demo puedes usar 1234.");
-      setLoading(false);
-      return;
-    }
+        if (!response.ok) {
+          setAuthorized(false);
+          setError(
+            demo
+              ? "No se pudo abrir la agenda de prueba."
+              : "No se pudo acceder al panel de recepción.",
+          );
+          return;
+        }
 
-    const payload = (await response.json()) as AppointmentsPayload;
-    setAppointments(sortAppointments(payload.appointments));
-    setAuthorized(true);
-    setLoading(false);
-  }
+        const payload = (await response.json()) as AppointmentsPayload;
+        setAppointments(sortAppointments(payload.appointments));
+        setAuthorized(true);
+        if (demo) {
+          const history = await fetch("/api/email", {
+            headers: agendaHeaders(true, ""),
+          }).catch(() => null);
+          if (history?.ok) {
+            const result = (await history.json()) as { emails: AgendaEmail[] };
+            if (Array.isArray(result.emails)) setEmails(result.emails);
+          }
+        }
+
+        if (targetAppointmentId && !targetOpened.current) {
+          targetOpened.current = true;
+          const target = payload.appointments.find(
+            (item) => item.id === targetAppointmentId,
+          );
+          if (target) {
+            setSelectedAppointment(target);
+            setDayFilter(target.date);
+          } else {
+            setError("No se encontró esa solicitud en tu agenda de prueba.");
+          }
+        }
+      } catch {
+        setError(
+          "No se pudo cargar la agenda. Comprueba tu conexión e inténtalo de nuevo.",
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [demo, targetAppointmentId],
+  );
+
+  useEffect(() => {
+    if (!demo) return;
+    const pending = window.setTimeout(() => void loadAgenda(""), 0);
+    return () => window.clearTimeout(pending);
+  }, [demo, loadAgenda]);
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1977,33 +2170,55 @@ export function DoctorAgenda() {
     setLoading(true);
     setError("");
 
-    const response = await fetch("/api/appointments", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        "x-doctor-pin": pin,
-      },
-      body: JSON.stringify(body),
-    });
+    try {
+      const response = await fetch("/api/appointments", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...agendaHeaders(demo, pin),
+        },
+        body: JSON.stringify(body),
+      });
 
-    if (!response.ok) {
-      setError("No se pudo actualizar la agenda.");
-      setLoading(false);
+      if (!response.ok) {
+        setError(
+          response.status === 409
+            ? "Ese hueco ya no está disponible. Actualiza la agenda y elige otra hora."
+            : "No se pudo actualizar la agenda.",
+        );
+        return null;
+      }
+
+      const payload = (await response.json()) as AppointmentsPayload;
+      const nextAppointments = sortAppointments(payload.appointments);
+      setAppointments(nextAppointments);
+      setDayFilter((currentDay) =>
+        currentDay === "all" ||
+        nextAppointments.some((appointment) => appointment.date === currentDay)
+          ? currentDay
+          : "all",
+      );
+      return nextAppointments;
+    } catch {
+      setError(
+        "No se pudo comprobar el cambio. Actualiza la agenda antes de intentarlo de nuevo.",
+      );
       return null;
+    } finally {
+      setLoading(false);
     }
+  }
 
-    const payload = (await response.json()) as AppointmentsPayload;
-    const nextAppointments = sortAppointments(payload.appointments);
-    setAppointments(nextAppointments);
-    setDayFilter((currentDay) =>
-      currentDay === "all" ||
-      nextAppointments.some((appointment) => appointment.date === currentDay)
-        ? currentDay
-        : "all",
-    );
-    setLoading(false);
-
-    return payload.appointments;
+  async function resetDemo() {
+    const reset = await patchAgenda({ action: "reset" });
+    if (!reset) return;
+    setSelectedAppointment(null);
+    setSelectedSlot(null);
+    setEditingAppointment(null);
+    setFreedSlot(null);
+    setDayFilter("all");
+    setEmails([]);
+    setActionMessage("Tu agenda de prueba se ha reiniciado.");
   }
 
   function markFreedSlot(appointment: Appointment) {
@@ -2033,14 +2248,8 @@ export function DoctorAgenda() {
       );
     }
 
-    if (appointment.status !== "blocked") {
-      addEmailLog(
-        await sendEmail(
-          "cancellation",
-          { ...appointment, status: "cancelled" },
-          pin,
-        ),
-      );
+    if (cancelled && appointment.status !== "blocked") {
+      await sendNotice("cancellation", cancelled);
     }
   }
 
@@ -2053,8 +2262,8 @@ export function DoctorAgenda() {
 
     if (confirmed) {
       setSelectedAppointment(confirmed);
-      setActionMessage("Cita confirmada. Se ha enviado el email al paciente.");
-      addEmailLog(await sendEmail("confirmation", confirmed, pin));
+      setActionMessage("Cita confirmada.");
+      await sendNotice("confirmation", confirmed);
     }
   }
 
@@ -2078,8 +2287,8 @@ export function DoctorAgenda() {
     if (moved) {
       setSelectedAppointment(null);
       markFreedSlot(appointment);
-      setActionMessage("Cita movida. El paciente recibira el aviso por email.");
-      addEmailLog(await sendEmail("modification", moved, pin));
+      setActionMessage("Cita movida.");
+      await sendNotice("modification", moved);
     }
   }
 
@@ -2106,8 +2315,8 @@ export function DoctorAgenda() {
       } else {
         setSelectedAppointment(moved);
       }
-      setActionMessage("Cambios guardados y email preparado para el paciente.");
-      addEmailLog(await sendEmail("modification", moved, pin));
+      setActionMessage("Cambios guardados.");
+      await sendNotice("modification", moved);
     }
   }
 
@@ -2127,8 +2336,8 @@ export function DoctorAgenda() {
     if (created) {
       setSelectedSlot(null);
       setSelectedAppointment(created);
-      setActionMessage("Cita creada manualmente y confirmacion enviada.");
-      addEmailLog(await sendEmail("confirmation", created, pin));
+      setActionMessage("Cita creada manualmente.");
+      await sendNotice("confirmation", created);
     }
   }
 
@@ -2185,14 +2394,12 @@ export function DoctorAgenda() {
       setSelectedAppointment(changed);
       setActionMessage(getStatusMessage(status));
     }
+    return changed;
   }
 
   async function handleSendReminder(appointment: Appointment) {
-    await handleStatusChange(appointment, "awaiting_response");
-    addEmailLog(await sendEmail("reminder", appointment, pin));
-    setActionMessage(
-      "Recordatorio enviado. La cita queda en respuesta pendiente.",
-    );
+    const changed = await handleStatusChange(appointment, "awaiting_response");
+    if (changed) await sendNotice("reminder", changed);
   }
 
   function handlePrepareCandidateMove(
@@ -2228,10 +2435,10 @@ export function DoctorAgenda() {
         <header className="mb-4 flex flex-col gap-3 lg:mb-1 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <span className="text-sage text-xs tracking-[0.18em] uppercase lg:hidden">
-              Recepcion privada
+              {demo ? "Demo con datos ficticios" : "Recepción privada"}
             </span>
             <h1 className="font-display mt-1 text-2xl leading-tight sm:mt-2 sm:text-3xl lg:m-0 lg:text-2xl">
-              Panel de recepcion
+              {demo ? "Recepción de demostración" : "Panel de recepción"}
             </h1>
           </div>
           <Link
@@ -2243,7 +2450,43 @@ export function DoctorAgenda() {
           </Link>
         </header>
 
-        {!authorized ? (
+        {demo && authorized ? (
+          <div className="mb-3 flex flex-wrap items-center gap-3 text-sm">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={loading || notifyPending}
+              onClick={() => void resetDemo()}
+            >
+              Reiniciar mi demo
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setShowEmailLog(true)}
+            >
+              Correos de ejemplo
+            </Button>
+            {!selectedAppointment && actionMessage ? (
+              <p role="status">{actionMessage}</p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {demo && !authorized ? (
+          <section aria-busy={loading}>
+            {error ? (
+              <>
+                <p role="alert">{error}</p>
+                <Button type="button" onClick={() => void loadAgenda("")}>
+                  Reintentar
+                </Button>
+              </>
+            ) : (
+              <p role="status">Abriendo tu agenda de prueba…</p>
+            )}
+          </section>
+        ) : !authorized ? (
           <section className="glass shadow-elegant border-border/60 max-w-md rounded-xl border p-5 sm:p-6">
             <div className="mb-5 flex items-center gap-3">
               <div className="bg-sage/15 flex h-10 w-10 items-center justify-center rounded-md">
@@ -2265,7 +2508,6 @@ export function DoctorAgenda() {
                   onChange={(event) => setPin(event.target.value)}
                   type="password"
                   inputMode="numeric"
-                  placeholder="1234"
                 />
               </label>
               {error ? (
@@ -2364,7 +2606,10 @@ export function DoctorAgenda() {
                       disabled={loading}
                       onClick={() =>
                         setSelectedSlot({
-                          date: dayFilter === "all" ? demoDates[0]! : dayFilter,
+                          date:
+                            dayFilter === "all"
+                              ? getBookingDates()[0]!
+                              : dayFilter,
                           time: availableTimes[0]!,
                           therapistId:
                             therapistFilter === "all"
@@ -2392,7 +2637,7 @@ export function DoctorAgenda() {
                       onClick={() => setShowEmailLog(true)}
                     >
                       <Mail className="size-4" aria-hidden="true" />
-                      Emails
+                      {demo ? "Correos de ejemplo" : "Correos"}
                       {emails.length > 0 ? (
                         <span className="bg-sage/15 text-sage ml-1 rounded-full px-2 py-0.5 text-[11px] font-semibold">
                           {emails.length}
@@ -2756,7 +3001,7 @@ export function DoctorAgenda() {
               </div>
             </div>
 
-            {selectedAppointment ? (
+            {selectedAppointment && !showEmailLog ? (
               <AppointmentDetailModal
                 appointment={selectedAppointment}
                 loading={loading}
@@ -2771,12 +3016,23 @@ export function DoctorAgenda() {
                 onSendReminder={handleSendReminder}
                 onStatusChange={handleStatusChange}
                 statusMessage={actionMessage}
+                onShowEmail={
+                  demo &&
+                  emails.some(
+                    (email) => email.appointmentId === selectedAppointment.id,
+                  )
+                    ? () => setShowEmailLog(true)
+                    : undefined
+                }
               />
             ) : null}
 
             {showEmailLog ? (
               <EmailLogModal
+                demo={demo}
                 emails={emails}
+                onRetry={retryEmail}
+                retrying={notifyPending}
                 onClose={() => setShowEmailLog(false)}
               />
             ) : null}

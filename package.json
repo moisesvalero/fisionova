@@ -1,5 +1,5 @@
 {
-  "name": "next-agent-template",
+  "name": "fisionova",
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@10.24.0",
@@ -18,12 +18,15 @@
     "knip": "knip",
     "test": "vitest run",
     "test:watch": "vitest",
-    "audit": "pnpm audit --audit-level=high || echo 'Audit endpoint retired'",
+    "audit": "pnpm audit --audit-level=high",
     "agent:skills": "pnpm dlx autoskills",
     "agent:impeccable": "pnpm dlx skills add pbakaus/impeccable",
     "design:audit": "pnpm dlx impeccable detect src/ --fast",
-    "verify": "pnpm run format:check && pnpm run lint && pnpm run check && pnpm test && pnpm run build && pnpm run audit",
-    "prepare": "husky"
+    "verify": "pnpm run format:check && pnpm run lint && pnpm run check && pnpm test && pnpm run build && pnpm run audit:prod && pnpm run audit",
+    "prepare": "husky",
+    "audit:prod": "pnpm audit --prod --audit-level=high",
+    "test:e2e": "playwright test",
+    "eval:virgi": "vitest run src/lib/receptionist/fallback.test.ts src/app/api/receptionist/route.test.ts"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.3.3",
@@ -63,6 +66,7 @@
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",
+    "vite": "^8.4.1",
     "vitest": "^4.1.11"
   },
   "lint-staged": {

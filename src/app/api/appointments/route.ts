@@ -3,6 +3,24 @@ import { z } from "zod";
 
 import { env } from "@/lib/env";
 import { checkRateLimit, getClientKey } from "@/lib/rate-limit";
+import {
+  clearDemoEmailQueue,
+  isDemoSession,
+} from "@/lib/receptionist/demo-context";
+import { recordDemoEmail } from "@/lib/receptionist/demo-email-queue";
+import {
+  withDemoSession,
+  withPublicAgenda,
+} from "@/lib/receptionist/demo-session";
+import {
+  hasPersistentAgenda,
+  isDoctorAuthorized,
+  requestsDemoReception,
+} from "@/lib/receptionist/doctor-access";
+import {
+  isBookableSlot,
+  isFutureAppointment,
+} from "@/lib/receptionist/calendar";
 import { findAvailableSlots } from "@/lib/receptionist/agenda";
 import {
   cancelAppointmentRequest,
@@ -32,6 +50,7 @@ const bookingSchema = z.object({
   patientPhone: z.string().min(1).max(40).default("600 000 000"),
   notes: z.string().max(500).default("Cita creada desde recepcion online."),
   wantsEarlier: z.boolean().default(false),
+  source: z.enum(["ai", "direct"]).default("ai"),
 });
 
 const manualAppointmentSchema = z.object({
@@ -108,18 +127,20 @@ const patientContactSchema = z.object({
 const patientActionSchema = z.discriminatedUnion("action", [
   z
     .object({
+      action: z.literal("patient_slots"),
+      appointmentId: z.string().min(1),
+      requestedDate: z.iso.date().nullable().optional(),
+    })
+    .extend(patientContactSchema.shape),
+  z
+    .object({
       action: z.literal("patient_lookup"),
-      operation: z.enum(["cancel", "modify"]),
-      requestedDate: z
-        .string()
-        .regex(/^\d{4}-\d{2}-\d{2}$/)
-        .nullable()
-        .optional(),
     })
     .extend(patientContactSchema.shape),
   z
     .object({
       action: z.literal("patient_cancel"),
+      appointmentId: z.string().min(1),
     })
     .extend(patientContactSchema.shape),
   z
@@ -135,10 +156,6 @@ const patchActionSchema = z.discriminatedUnion("action", [
   ...privateActionSchema.options,
   ...patientActionSchema.options,
 ]);
-
-function isAuthorized(request: Request) {
-  return request.headers.get("x-doctor-pin") === env.DOCTOR_DASHBOARD_PIN;
-}
 
 function unauthorized() {
   return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -158,7 +175,7 @@ function normalizePhone(phone: string) {
   return phone.replace(/\D/g, "");
 }
 
-function findVerifiedAppointment(
+function findVerifiedAppointments(
   appointments: Appointment[],
   contact: z.infer<typeof patientContactSchema>,
   appointmentId?: string,
@@ -166,9 +183,10 @@ function findVerifiedAppointment(
   const patientEmail = normalizeEmail(contact.patientEmail);
   const patientPhone = normalizePhone(contact.patientPhone);
 
-  return sortAppointments(appointments).find(
+  return sortAppointments(appointments).filter(
     (appointment) =>
-      appointment.status !== "cancelled" &&
+      !["cancelled", "no_show", "blocked"].includes(appointment.status) &&
+      isFutureAppointment(appointment) &&
       (!appointmentId || appointment.id === appointmentId) &&
       normalizeEmail(appointment.patientEmail) === patientEmail &&
       normalizePhone(appointment.patientPhone) === patientPhone,
@@ -179,6 +197,10 @@ async function sendAppointmentEmail(
   type: EmailEventType,
   appointment: Appointment,
 ) {
+  if (isDemoSession()) {
+    recordDemoEmail(type, appointment);
+    return "simulated" as const;
+  }
   const email = buildAppointmentEmail(type, appointment);
   const recipient = env.RESEND_TEST_RECIPIENT ?? appointment.patientEmail;
   const emailBody = env.RESEND_TEST_RECIPIENT
@@ -192,7 +214,7 @@ async function sendAppointmentEmail(
     : email.html;
 
   if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) {
-    return { status: "simulated" as const, email, recipient };
+    return "simulated" as const;
   }
 
   const response = await fetch("https://api.resend.com/emails", {
@@ -222,23 +244,47 @@ async function sendAppointmentEmail(
   });
 
   if (!response.ok) {
-    return { status: "failed" as const, email, recipient };
+    return "failed" as const;
   }
 
-  return { status: "sent" as const, email, recipient };
+  return "sent" as const;
+}
+
+function publicAppointment(appointment: Appointment) {
+  const { id, status, date, time, therapistId, treatmentId } = appointment;
+  return { id, status, date, time, therapistId, treatmentId };
+}
+
+function demoPatient() {
+  return {
+    patientName: "Alba Demo",
+    patientEmail: "alba@example.test",
+    patientPhone: "600000001",
+  };
+}
+
+function unavailable() {
+  return NextResponse.json(
+    { error: "No se puede usar la agenda en este momento." },
+    { status: 503 },
+  );
 }
 
 export async function GET(request: Request) {
-  if (!isAuthorized(request)) {
-    return unauthorized();
-  }
-
-  return NextResponse.json({
-    appointments: sortAppointments(await listAppointments()),
-  });
+  const list = async () =>
+    NextResponse.json({
+      appointments: sortAppointments(await listAppointments()),
+    });
+  if (requestsDemoReception(request)) return withDemoSession(request, list);
+  if (!isDoctorAuthorized(request)) return unauthorized();
+  return list();
 }
 
 export async function POST(request: Request) {
+  return withPublicAgenda(request, () => requestBooking(request));
+}
+
+async function requestBooking(request: Request) {
   try {
     const rateLimit = checkRateLimit(getClientKey(request, "appointments"), {
       limit: 12,
@@ -256,122 +302,183 @@ export async function POST(request: Request) {
     }
 
     const body = bookingSchema.parse(await request.json());
-    const appointment = await createAppointmentRequest({
-      patientName: body.patientName,
-      patientEmail: body.patientEmail,
-      patientPhone: body.patientPhone,
-      treatmentId: body.slot.treatmentId,
-      therapistId: body.slot.therapistId,
-      date: body.slot.date,
-      time: body.slot.time,
-      notes: body.notes,
-      wantsEarlier: body.wantsEarlier,
-      source: "ai",
+    const demo = isDemoSession();
+    const patient = demo
+      ? demoPatient()
+      : {
+          patientName: body.patientName,
+          patientEmail: body.patientEmail,
+          patientPhone: body.patientPhone,
+        };
+    if (!isBookableSlot(body.slot)) return bookingConflict(body.slot);
+    let appointment: Appointment;
+    try {
+      appointment = await createAppointmentRequest({
+        ...patient,
+        treatmentId: body.slot.treatmentId,
+        therapistId: body.slot.therapistId,
+        date: body.slot.date,
+        time: body.slot.time,
+        notes: demo ? undefined : body.notes,
+        wantsEarlier: body.wantsEarlier,
+        source: body.source,
+      });
+    } catch (error) {
+      if (isSlotConflict(error)) return bookingConflict(body.slot);
+      throw error;
+    }
+    return NextResponse.json({
+      appointment: publicAppointment(appointment),
+      demo,
     });
-
-    return NextResponse.json({ appointment });
   } catch (error) {
-    console.error("Error in appointments POST endpoint:", error);
-    const message =
-      error instanceof Error ? error.message : "Internal Server Error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (error instanceof z.ZodError || error instanceof SyntaxError) {
+      return NextResponse.json(
+        { error: "Revisa los datos de la solicitud." },
+        { status: 400 },
+      );
+    }
+    return unavailable();
   }
 }
 
+function isSlotConflict(error: unknown) {
+  return (
+    error instanceof Error &&
+    /slot is not available|appointments_active_slot_idx/i.test(error.message)
+  );
+}
+
+async function bookingConflict(slot: z.infer<typeof slotSchema>) {
+  return NextResponse.json(
+    {
+      error: "Ese hueco ya no está disponible.",
+      slots: findAvailableSlots(await listAppointments(), {
+        treatmentId: slot.treatmentId,
+      }),
+    },
+    { status: 409 },
+  );
+}
+
 export async function PATCH(request: Request) {
-  const body = patchActionSchema.parse(await request.json());
-
-  if (
-    body.action === "patient_lookup" ||
-    body.action === "patient_cancel" ||
-    body.action === "patient_move"
-  ) {
-    const rateLimit = checkRateLimit(getClientKey(request, "patient-manage"), {
-      limit: 8,
-      windowMs: 60_000,
-    });
-
-    if (!rateLimit.allowed) {
+  try {
+    const body = patchActionSchema.parse(await request.json());
+    if (
+      body.action === "patient_lookup" ||
+      body.action === "patient_slots" ||
+      body.action === "patient_cancel" ||
+      body.action === "patient_move"
+    ) {
+      return withPublicAgenda(request, () => managePatient(request, body));
+    }
+    if (requestsDemoReception(request))
+      return withDemoSession(request, () => manageAgenda(body));
+    if (!isDoctorAuthorized(request)) return unauthorized();
+    return await manageAgenda(body);
+  } catch (error) {
+    if (error instanceof z.ZodError || error instanceof SyntaxError) {
       return NextResponse.json(
-        { error: "Too many requests" },
-        {
-          status: 429,
-          headers: { "Retry-After": String(rateLimit.retryAfter) },
-        },
+        { error: "Revisa los datos de la solicitud." },
+        { status: 400 },
       );
     }
+    if (isSlotConflict(error))
+      return NextResponse.json(
+        { error: "El hueco ya no está disponible." },
+        { status: 409 },
+      );
+    return unavailable();
+  }
+}
 
-    const appointments = await listAppointments();
-    const appointmentId =
-      body.action === "patient_move" ? body.appointmentId : undefined;
-    const appointment = findVerifiedAppointment(
-      appointments,
-      body,
-      appointmentId,
+async function managePatient(
+  request: Request,
+  body: z.infer<typeof patientActionSchema>,
+) {
+  const rateLimit = checkRateLimit(getClientKey(request, "patient-manage"), {
+    limit: 8,
+    windowMs: 60_000,
+  });
+
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests" },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfter) },
+      },
     );
+  }
 
-    if (!appointment) {
+  const appointments = await listAppointments();
+  const verified = findVerifiedAppointments(
+    appointments,
+    body,
+    "appointmentId" in body ? body.appointmentId : undefined,
+  );
+  if (body.action === "patient_lookup") {
+    return NextResponse.json({ appointments: verified.map(publicAppointment) });
+  }
+  const appointment = verified[0];
+  if (!appointment) {
+    return NextResponse.json(
+      { error: "No se encontró una cita activa con esos datos." },
+      { status: 404 },
+    );
+  }
+  if (body.action === "patient_slots") {
+    return NextResponse.json({
+      slots: findAvailableSlots(appointments, {
+        treatmentId: appointment.treatmentId,
+        date: body.requestedDate ?? undefined,
+      }),
+    });
+  }
+
+  const slot =
+    body.action === "patient_move"
+      ? { ...body.slot, treatmentId: appointment.treatmentId }
+      : null;
+  if (slot && !isBookableSlot(slot)) return bookingConflict(slot);
+  let updated: Appointment | undefined;
+  try {
+    const result = slot
+      ? await moveAppointmentRequest(appointment.id, slot, appointment)
+      : await cancelAppointmentRequest(appointment.id, appointment);
+    updated = result.find((item) => item.id === appointment.id);
+  } catch (error) {
+    if (slot && isSlotConflict(error)) return bookingConflict(slot);
+    if (error instanceof Error && error.message === "Appointment changed") {
       return NextResponse.json(
-        { error: "No active appointment found for those details." },
-        { status: 404 },
+        { error: "La cita ha cambiado. Vuelve a consultarla." },
+        { status: 409 },
       );
     }
-
-    if (body.action === "patient_lookup") {
-      return NextResponse.json({
-        appointment,
-        slots:
-          body.operation === "modify"
-            ? findAvailableSlots(appointments, {
-                treatmentId: appointment.treatmentId,
-                date: body.requestedDate ?? undefined,
-              })
-            : [],
-      });
-    }
-
-    if (body.action === "patient_cancel") {
-      const nextAppointments = await cancelAppointmentRequest(appointment.id);
-      const cancelled = nextAppointments.find(
-        (item) => item.id === appointment.id,
-      ) ?? {
-        ...appointment,
-        status: "cancelled" as const,
-      };
-      const email = await sendAppointmentEmail("cancellation", cancelled);
-
-      return NextResponse.json({
-        appointment: cancelled,
-        appointments: sortAppointments(nextAppointments),
-        email,
-      });
-    }
-
-    const nextAppointments = await moveAppointmentRequest(appointment.id, {
-      ...body.slot,
-      notes:
-        `Cambio solicitado por el paciente desde recepción online. ${appointment.notes ?? ""}`.trim(),
-    });
-    const moved =
-      nextAppointments.find((item) => item.id === appointment.id) ??
-      appointment;
-    const email = await sendAppointmentEmail("modification", moved);
-
-    return NextResponse.json({
-      appointment: moved,
-      appointments: sortAppointments(nextAppointments),
-      email,
-    });
+    return unavailable();
   }
 
-  if (!isAuthorized(request)) {
-    return unauthorized();
-  }
+  if (!updated) return unavailable();
+  const notification = await sendAppointmentEmail(
+    slot ? "modification" : "cancellation",
+    updated,
+  ).catch(() => "failed" as const);
+  return NextResponse.json({
+    appointment: publicAppointment(updated),
+    notification,
+  });
+}
 
+async function manageAgenda(body: z.infer<typeof privateActionSchema>) {
   if (body.action === "reset") {
-    return NextResponse.json({
-      appointments: sortAppointments(await resetAppointments()),
-    });
+    if (!isDemoSession() && hasPersistentAgenda())
+      return NextResponse.json(
+        { error: "El reinicio se reserva para la demo." },
+        { status: 403 },
+      );
+    const appointments = await resetAppointments();
+    clearDemoEmailQueue();
+    return NextResponse.json({ appointments: sortAppointments(appointments) });
   }
 
   if (body.action === "cancel") {
@@ -392,8 +499,11 @@ export async function PATCH(request: Request) {
   }
 
   if (body.action === "create_manual") {
+    if (!isBookableSlot(body.appointment))
+      return bookingConflict(body.appointment);
     const appointment = await createConfirmedAppointmentRequest({
       ...body.appointment,
+      ...(isDemoSession() ? { ...demoPatient(), notes: undefined } : {}),
       source: "manual",
     });
 
@@ -404,6 +514,8 @@ export async function PATCH(request: Request) {
   }
 
   if (body.action === "create_block") {
+    if (!isBookableSlot({ ...body.slot, treatmentId: "general" }))
+      return bookingConflict({ ...body.slot, treatmentId: "general" });
     const appointment = await createBlockedSlotRequest(body.slot);
 
     return NextResponse.json({
@@ -421,6 +533,28 @@ export async function PATCH(request: Request) {
   }
 
   if (body.action === "move") {
+    const current = (await listAppointments()).find(
+      (item) => item.id === body.appointmentId,
+    );
+    if (!current)
+      return NextResponse.json(
+        { error: "No se encontró la cita." },
+        { status: 404 },
+      );
+    const moved = {
+      ...current,
+      ...body.slot,
+      treatmentId: body.slot.treatmentId ?? current.treatmentId,
+    };
+    if (
+      (moved.date !== current.date ||
+        moved.time !== current.time ||
+        moved.therapistId !== current.therapistId ||
+        moved.treatmentId !== current.treatmentId) &&
+      !isBookableSlot(moved)
+    )
+      return bookingConflict(moved);
+    if (isDemoSession()) delete body.slot.notes;
     return NextResponse.json({
       appointments: sortAppointments(
         await moveAppointmentRequest(body.appointmentId, body.slot),

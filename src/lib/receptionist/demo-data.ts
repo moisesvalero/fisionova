@@ -55,14 +55,6 @@ export const availableTimes = [
   "18:00",
 ];
 
-export const demoDates = [
-  "2026-06-01",
-  "2026-06-02",
-  "2026-06-03",
-  "2026-06-04",
-  "2026-06-05",
-];
-
 export const seedAppointments: Appointment[] = [
   {
     id: "apt-demo-1",
